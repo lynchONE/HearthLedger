@@ -967,7 +967,8 @@ fn draw_rates(
     for slot in 0..3 {
         let (x, w) = badge_bounds(width, slot, 0);
         let pick = advice.arena_picks.iter().find(|p| p.slot == slot);
-        let best = pick.is_some_and(|p| p.recommended);
+        let hero = snap.arena_draft.hero_rows.iter().find(|r| r.slot == Some(slot));
+        let best = pick.is_some_and(|p| p.recommended) || hero.is_some_and(|r| r.recommended);
         let (base, edge, accent) = if best {
             (
                 rgba(13, 76, 64, 1.),
@@ -993,6 +994,31 @@ fn draw_rates(
             if best { 1.5 } else { 0.8 },
             edge,
         );
+        if snap.arena_draft.choosing_hero() {
+            use crate::ai::picks::heroes::HeroRow;
+            if let Some(row) = hero {
+                let name = format!("{}{}", if best { "★ " } else { "" }, row.name);
+                let rates = format!(
+                    "选取≈{}  胜率 {}",
+                    HeroRow::rate(row.estimated_pick),
+                    HeroRow::rate(row.win_rate)
+                );
+                draw_text(rt, &res.font_center_bold, &name, x, 0., w, height * 0.52, accent);
+                draw_text(
+                    rt,
+                    &res.font_center_bold,
+                    &rates,
+                    x,
+                    height * 0.48,
+                    w,
+                    height * 0.47,
+                    rgba(174, 222, 211, 1.),
+                );
+            } else {
+                draw_text(rt, &res.font_center_bold, "职业待识别", x, 0., w, height, accent);
+            }
+            continue;
+        }
         let Some(p) = pick else {
             draw_text(
                 rt,

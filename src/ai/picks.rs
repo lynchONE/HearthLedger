@@ -3,6 +3,7 @@ use crate::carddb::{class_cn, Card};
 use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, io::Read, path::Path, time::Duration};
+pub mod heroes;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct Counts {
@@ -89,9 +90,23 @@ impl Feed {
 const URL: &str = "https://static.zerotoheroes.com/api/arena/stats/draft";
 fn load(dir: &Path, mode: &str, context: &str, force: bool) -> Result<(Feed, bool), String> {
     let path = dir.join(format!("{mode}-{context}.json"));
-    let cached = std::fs::read(&path)
-        .ok()
-        .and_then(|b| Feed::parse(&b, context).ok());
+    let url = format!("{URL}/{mode}/last-patch/{context}.gz.json");
+    cached_feed(&path, &url, force, |bytes| {
+        let feed = Feed::parse(bytes, context)?;
+        if feed.rows.len() < 20 {
+            return Err("统计不完整".into());
+        }
+        Ok((feed.time, feed))
+    })
+}
+
+fn cached_feed<T>(
+    path: &Path,
+    url: &str,
+    force: bool,
+    parse: impl Fn(&[u8]) -> Result<(DateTime<Utc>, T), String>,
+) -> Result<(T, bool), String> {
+    let cached = std::fs::read(path).ok().and_then(|b| parse(&b).ok());
     if !force
         && path
             .metadata()
@@ -100,14 +115,13 @@ fn load(dir: &Path, mode: &str, context: &str, force: bool) -> Result<(Feed, boo
             .and_then(|t| t.elapsed().ok())
             .is_some_and(|d| d.as_secs() < 3 * 3600)
     {
-        if let Some(f) = cached {
+        if let Some((_, f)) = cached {
             return Ok((f, false));
         }
     }
-    let fresh = (|| -> Result<Feed, String> {
+    let fresh = (|| -> Result<T, String> {
         let mut bytes = Vec::new();
-        let url = format!("{URL}/{mode}/last-patch/{context}.gz.json");
-        ureq::get(&url)
+        ureq::get(url)
             .timeout(Duration::from_secs(12))
             .call()
             .map_err(|e| e.to_string())?
@@ -115,15 +129,12 @@ fn load(dir: &Path, mode: &str, context: &str, force: bool) -> Result<(Feed, boo
             .take(4 * 1024 * 1024)
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
-        let f = Feed::parse(&bytes, context)?;
-        if cached.as_ref().is_some_and(|c| c.time > f.time) {
+        let (time, f) = parse(&bytes)?;
+        if cached.as_ref().is_some_and(|c| c.0 > time) {
             return Err("服务返回旧统计".into());
         }
-        if f.rows.len() < 20 {
-            return Err("统计不完整".into());
-        }
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::create_dir_all(dir)
+        let tmp = path.with_extension(format!("{:?}.tmp", std::thread::current().id()));
+        if std::fs::create_dir_all(path.parent().unwrap())
             .and_then(|_| std::fs::write(&tmp, &bytes))
             .is_ok()
         {
@@ -133,7 +144,7 @@ fn load(dir: &Path, mode: &str, context: &str, force: bool) -> Result<(Feed, boo
     })();
     match fresh {
         Ok(feed) => Ok((feed, false)),
-        Err(e) => cached.map(|f| (f, true)).ok_or(e),
+        Err(e) => cached.map(|(_, f)| (f, true)).ok_or(e),
     }
 }
 #[derive(Default)]

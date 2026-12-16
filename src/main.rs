@@ -5,6 +5,7 @@ mod ai;
 mod carddb;
 mod config;
 mod counters;
+mod deck_order;
 mod gamestate;
 mod logwatch;
 mod ocr;

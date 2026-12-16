@@ -68,6 +68,8 @@ pub struct Entity {
     pub race: String,
     pub battlecry: bool,
     pub deathrattle: bool,
+    #[serde(skip)]
+    pub dredge: bool,
     pub secret: bool,
     pub created_by: i32,
     #[serde(skip)]
@@ -275,6 +277,9 @@ pub struct ArenaDraftState {
     pub draft_mode: String,
     pub hero_class: String,
     pub hero_name: String,
+    // 选英雄和选卡分开保存，英雄不会进入牌库或占用选牌次数。
+    pub hero_options: [String; 3],
+    pub hero_rows: Vec<crate::ai::picks::heroes::HeroRow>,
     pub picked_cards: Vec<Card>,
     pub current_choices: Vec<Card>,
     pub pending_slots: Option<[Option<Card>; 3]>,
@@ -293,7 +298,18 @@ pub struct ArenaDraftState {
 }
 
 impl ArenaDraftState {
+    pub fn choosing_hero(&self) -> bool {
+        self.draft_mode == "DRAFTING"
+            && self.hero_class.is_empty()
+            && self.picked_cards.is_empty()
+            && self.team_clicks.is_empty()
+            && self.current_choices.is_empty()
+            && self.pending_slots.is_none()
+    }
+
     pub fn clear_offers(&mut self) {
+        self.hero_options = Default::default();
+        self.hero_rows.clear();
         self.current_choices.clear();
         self.pending_slots = None;
         self.choice_frame = None;
@@ -364,6 +380,7 @@ pub struct GameSnapshot {
 
     pub my_deck_name: String,
     pub my_deck_remaining: Vec<DeckCardView>,
+    pub deck_order: Vec<crate::deck_order::Positioned>,
     pub my_deck_count: i32,
     pub my_deck_curve: [u32; 8],
     pub my_graveyard: Vec<DeckCardView>,
@@ -469,6 +486,7 @@ impl Default for GameSnapshot {
             opp_hand: Vec::new(),
             my_deck_name: String::new(),
             my_deck_remaining: Vec::new(),
+            deck_order: Vec::new(),
             my_deck_count: 0,
             my_deck_curve: [0; 8],
             my_graveyard: Vec::new(),
@@ -522,6 +540,7 @@ pub struct GameTracker {
     pub counts: HashMap<i32, Counters>,
     pub opponent: crate::opponent::History,
     pub unseen_plays: HashMap<i32, i32>,
+    pub deck_order: crate::deck_order::Order,
     // 按最后一次出牌倒序，与随从死亡、回手和控制权变化无关。
     played_cards: Vec<DeckCardView>,
     pub reading_match_deck: bool,
@@ -574,6 +593,7 @@ impl GameTracker {
             counts: HashMap::new(),
             opponent: Default::default(),
             unseen_plays: HashMap::new(),
+            deck_order: Default::default(),
             played_cards: Vec::new(),
             reading_match_deck: false,
             queued_deck: None,
@@ -607,6 +627,7 @@ impl GameTracker {
         self.mulligan_submitted = false;
         self.counts.clear();
         self.unseen_plays.clear();
+        self.deck_order = Default::default();
         self.opponent = Default::default();
         self.played_cards.clear();
         self.match_deck = self.queued_deck.take();
@@ -696,6 +717,8 @@ impl GameTracker {
             draft_mode: "DRAFTING".to_string(),
             hero_class: hero_class.to_uppercase(),
             hero_name: class_cn(hero_class).to_string(),
+            hero_options: Default::default(),
+            hero_rows: Vec::new(),
             picked_cards: Vec::new(),
             current_choices: Vec::new(),
             pending_slots: None,
@@ -1019,6 +1042,7 @@ impl GameTracker {
         let mut opp_deck_entities_total = 0i32;
         let mut my_drawn_or_played: HashMap<String, i32> = HashMap::new();
         let mut my_known_in_deck: HashMap<String, i32> = HashMap::new();
+        let mut generated_in_deck: HashMap<String, i32> = HashMap::new();
         let mut my_graveyard_map: HashMap<String, i32> = HashMap::new();
 
         for e in self.entities.values() {
@@ -1045,6 +1069,9 @@ impl GameTracker {
                         my_deck_entities_total += 1;
                         if !e.card_id.is_empty() {
                             *my_known_in_deck.entry(e.card_id.clone()).or_insert(0) += 1;
+                            if e.created_by > 0 || e.trace.generated {
+                                *generated_in_deck.entry(e.card_id.clone()).or_default() += 1;
+                            }
                         }
                     }
                     "GRAVEYARD" => {
@@ -1058,6 +1085,8 @@ impl GameTracker {
                 }
                 if e.zone != "DECK"
                     && e.created_by == 0
+                    && !e.trace.generated
+                    && !(e.zone == "SETASIDE" && e.trace.copy > 0)
                     && !e.card_id.is_empty()
                     && e.card_id != "GAME_005"
                     && matches!(
@@ -1128,9 +1157,14 @@ impl GameTracker {
             let mut merged: BTreeMap<String, (i32, i32, bool)> = BTreeMap::new();
             for (cid, &init_cnt) in baseline {
                 let drawn = *my_drawn_or_played.get(cid).unwrap_or(&0);
-                let rem = (init_cnt as i32 - drawn).max(0);
+                let extra = generated_in_deck.get(cid).copied().unwrap_or(0);
+                let rem = ((init_cnt as i32 - drawn).max(0) + extra)
+                    .max(my_known_in_deck.get(cid).copied().unwrap_or(0));
                 total_remaining += rem;
-                merged.insert(cid.clone(), (rem, init_cnt as i32, false));
+                merged.insert(
+                    cid.clone(),
+                    (rem, init_cnt as i32 + extra, extra > 0 && rem == extra),
+                );
             }
             for (cid, &extra) in &my_known_in_deck {
                 if !merged.contains_key(cid) {
@@ -1221,6 +1255,7 @@ impl GameTracker {
             snap.my_stats.note(&c.card_id);
         }
         snap.my_deck_remaining = deck_views;
+        self.deck_order.populate(self, &mut snap);
 
         // 己方墓地列表
         for (cid, cnt) in my_graveyard_map {

@@ -8,6 +8,10 @@ use std::time::Duration;
 /// 构造发送给大模型的精简中文局面 Prompt（低 Token、响应快、高可读性）
 pub fn build_tactical_prompt(snap: &GameSnapshot, local_advice: &AiAdvice) -> String {
     match snap.mode {
+        GameMode::ArenaDraft if snap.arena_draft.choosing_hero() => format!(
+            "请简要解释竞技场英雄选择。{} {} {}。保留原推荐，未推荐时不要指定职业，禁止编造数据。",
+            local_advice.headline, local_advice.summary, local_advice.steps.join("；")
+        ),
         GameMode::ArenaDraft => {
             let picked: Vec<String> = snap
                 .arena_draft

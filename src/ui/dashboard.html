@@ -470,7 +470,7 @@
           <div class="grid-3">
             <button class="panel-toggle" data-key="show_left"><span>左侧 · 对手<small>手牌、奥秘和出牌</small></span><b></b></button>
             <button class="panel-toggle" data-key="show_right"><span>右侧 · 套牌<small>剩余卡牌、手牌和已打出</small></span><b></b></button>
-            <button class="panel-toggle" data-key="show_draft_scores"><span>竞技场选牌<small>三选一时显示单卡选取率</small></span><b></b></button>
+            <button class="panel-toggle" data-key="show_draft_scores"><span>竞技场选牌<small>显示英雄统计和单卡选取率</small></span><b></b></button>
             <button class="panel-toggle" data-key="show_mulligan"><span>起手留牌<small>换牌时显示留换建议</small></span><b></b></button>
           </div>
           <div class="adventure" id="panelHint"></div>
@@ -556,6 +556,19 @@
             </select>
             <button class="btn-ghost" onclick="doAction({action:'sync_picks'})">更新选取率</button>
           </div>
+          <div id="heroStage" hidden>
+            <div class="form-hint" style="margin:12px 0">按画面从左到右核对职业。★ 标出三个候选中预估选取率最高的职业。请在炉石中完成选择。</div>
+            <div style="display:flex;align-items:center;gap:8px">
+              <div id="heroSelectors" class="grid-3" style="flex:1"></div>
+              <button class="btn-gold" onclick="applyHeroes()">更新候选</button>
+            </div>
+            <table style="width:100%;text-align:right;font-size:14px;line-height:2;margin:12px 0">
+              <thead><tr style="color:#ffdc95"><th style="text-align:left">职业</th><th>预估选取率</th><th>胜率</th><th>对局数</th><th>本机选取率 · 选中 / 出现</th></tr></thead>
+              <tbody id="heroRates"></tbody>
+            </table>
+            <div class="form-hint">预估选取率按本补丁各职业选牌样本占比 × 11 / 3 计算，假设各职业出现机会相同、平均选牌次数相近。地下重选和样本差异可能影响结果。胜率来自 Firestone 对局汇总。本机只累计三个候选完整且游戏日志确认的选择，普通与地下分开统计。</div>
+          </div>
+          <div id="cardStage">
           <div class="form-hint" style="margin:8px 0">全职业与当前职业均为公开样本。选取率按选中次数除以出现次数计算。优先比较全职业选取率，并列时参考本职业。全职业样本不全或无法分出高低时不标星。选取率不代表胜率。</div>
           <div class="class-pills" id="classPills"></div>
 
@@ -595,6 +608,7 @@
           <div style="margin-top:14px;display:flex;gap:10px;align-items:center">
             <button class="btn-blue" onclick="evalArenaInputs()">🔄 查看当前 3 张候选卡的选取率</button>
             <span style="font-size:12.5px;color:#c7ad9c">小贴士：选定卡牌后会自动同步至右侧实战记牌器，选完 30 张直接开打即可精准算抽率！</span>
+          </div>
           </div>
         </div>
 
@@ -868,6 +882,42 @@ async function pollState() {
   } catch (_) {}
 }
 
+function applyHeroes() {
+  const wrap = document.getElementById('heroSelectors');
+  const classes = Array.from(wrap.querySelectorAll('select'), s => s.value);
+  if (classes.includes('') || new Set(classes).size !== 3) return showToast('请选择三个不同的职业');
+  wrap.dataset.editing = '';
+  doAction({action:'hero_options', deck_id:wrap.dataset.deck, classes});
+}
+
+function renderHeroes(snap, rateText) {
+  const draft = snap.arena_draft;
+  const rows = snap.mode === 'ArenaDraft' ? draft.hero_rows || [] : [];
+  const wrap = document.getElementById('heroSelectors');
+  document.getElementById('heroStage').hidden = !rows.length;
+  document.getElementById('cardStage').hidden = !!rows.length;
+  if (!rows.length) {
+    wrap.dataset.editing = '';
+    return;
+  }
+  const positions = ['左','中','右'];
+  if (!wrap.children.length) {
+    wrap.innerHTML = positions.map(p => '<select aria-label="'+p+'侧职业"><option value="">'+p+'侧职业</option>'+
+      CLASSES.map(([code,cn]) => '<option value="'+code+'">'+p+' · '+cn+'</option>').join('')+'</select>').join('');
+    wrap.onchange = () => { wrap.dataset.editing = 'yes'; };
+  }
+  if (wrap.dataset.deck !== draft.deck_id) wrap.dataset.editing = '';
+  wrap.dataset.deck = draft.deck_id;
+  if (!wrap.dataset.editing && !wrap.contains(document.activeElement)) {
+    Array.from(wrap.children).forEach((s,i) => { s.value = draft.hero_options[i]; });
+  }
+  const pct = v => v == null ? '—' : v.toFixed(1)+'%';
+  document.getElementById('heroRates').innerHTML = rows.map(r =>
+    '<tr style="color:'+(r.recommended?'#83ebc5':r.slot!=null?'#ffdc95':'#d2bca8')+'"><td style="text-align:left">'+
+    (r.slot==null?'':positions[r.slot]+' · ')+escapeHtml(r.name)+(r.recommended?' ★':'')+'</td><td>'+pct(r.estimated_pick)+
+    '</td><td>'+pct(r.win_rate)+'</td><td>'+r.games.toLocaleString()+'</td><td>'+rateText(r.personal)+'</td></tr>').join('');
+}
+
 function renderState(st) {
   const hsDot = document.getElementById('hsDot');
   const hsBadge = document.getElementById('hsBadge');
@@ -918,7 +968,10 @@ function renderState(st) {
     document.getElementById('deckNowCount').textContent=inMatch?'本局记牌':pending?cards.length+' 种 · 数量待补齐':'合计 '+snap.my_deck_count+' 张';
     if(inMatch){
       const missing=snap.my_deck_count-cards.reduce((n,c)=>n+c.remaining,0);
-      list.innerHTML=heading('剩余卡牌',snap.my_deck_count,'单抽概率')+cards.map(c=>row(c,'×'+c.remaining+' · '+Math.round(c.draw_prob_pct)+'%')).join('')+
+      const order=snap.deck_order||[];
+      const ordered=order.length ? heading('已知牌序',order.length,order.filter(p=>p.label==='库底').length>1?'库底不分先后':'已计入牌库')+
+        order.map(p=>row(p.card.card_id?p.card:{cost:'?',name:'牌名未公开'},escapeHtml(p.label)+' · '+escapeHtml(p.source))).join('') : '';
+      list.innerHTML=ordered+heading('剩余卡牌',snap.my_deck_count,'从牌库顶抽一张')+cards.map(c=>row(c,'×'+c.remaining+' · '+Math.round(c.draw_prob_pct)+'%')).join('')+
         (missing>0?'<span>还有 '+missing+' 张未识别</span>':'')+
         heading('手牌',snap.my_hand.length,'从左到右')+snap.my_hand.map(c=>row(c,'')).join('')+
         heading('已打出',snap.my_played_cards.reduce((n,c)=>n+c.total,0),'最近优先')+snap.my_played_cards.map(c=>row(c,'×'+c.total)).join('');
@@ -952,10 +1005,12 @@ function renderState(st) {
     ? picked.map(c => `<span class="deck-chip"><span class="mana-gem" style="width:20px;height:20px;font-size:11px">${c.cost}</span>${escapeHtml(c.name)}</span>`).join('')
     : '<span style="color:#b99d90;font-size:12.5px">尚未选牌，在上方点击“选定加入套牌”后会实时累积在这里</span>';
 
-  document.getElementById('pickStatsHint').textContent = st.pick_stats || '同步选取率中';
+  document.getElementById('pickStatsHint').textContent = snap.arena_draft.hero_rows?.length
+    ? '选择英雄 · 本补丁职业统计' : st.pick_stats || '同步选取率中';
   const pickMode = document.getElementById('pickMode');
   if (document.activeElement !== pickMode) pickMode.value = st.config.overlay.underground_stats ? 'underground' : 'normal';
   const rateText = n => n ? (100*n.picked/n.offered).toFixed(1)+'% · '+n.picked+'/'+n.offered : '暂无样本';
+  renderHeroes(st.snapshot, rateText);
   const picks = st.advice.arena_picks || [];
   for (let i = 0; i < 3; i++) {
     const slotEl = document.getElementById('arenaSlot' + i);

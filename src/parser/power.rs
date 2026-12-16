@@ -37,7 +37,7 @@ impl PowerParser {
         }
 
         let Some(idx) = line.find("GameState.DebugPrintPower() - ") else {
-            return false;
+            return tracker.deck_choice(line, db);
         };
         let raw_payload = &line[idx + "GameState.DebugPrintPower() - ".len()..];
         let payload = raw_payload.trim();
@@ -61,6 +61,15 @@ impl PowerParser {
             self.blocks.clear();
             tracker.reset_match();
             return true;
+        }
+
+        if let Some(player) = payload.strip_prefix("SHUFFLE_DECK PlayerID=") {
+            if player.split_whitespace().next().and_then(|v| v.parse().ok()) == Some(tracker.local_player_id)
+            {
+                tracker.deck_order = Default::default();
+                return true;
+            }
+            return false;
         }
 
         if let Some(rest) = payload.strip_prefix("GameEntity EntityID=") {
@@ -168,6 +177,9 @@ impl PowerParser {
                 0
             };
             self.blocks.push(effect);
+            if let Some(src) = tracker.entities.get(&effect) {
+                tracker.deck_order.reorder(src, tracker.local_player_id);
+            }
             if payload.contains("BlockType=PLAY ") {
                 if let Some(eid) = extract_entity_id(payload) {
                     if let Some(ent) = tracker.entities.get(&eid).cloned() {
@@ -242,7 +254,9 @@ impl PowerParser {
         }
 
         if payload.starts_with("BLOCK_END") {
-            self.blocks.pop();
+            if let Some(id) = self.blocks.pop() {
+                tracker.deck_order.end_effect(id);
+            }
             return true;
         }
 
@@ -505,12 +519,21 @@ fn apply_player_tag(pid: i32, tag: &str, val: &str, tracker: &mut GameTracker) {
 
 fn apply_entity_tag(eid: i32, tag: &str, val: &str, tracker: &mut GameTracker, db: &CardDb, effect: i32) {
     let turn = tracker.turn;
+    let creation = if tag == "ZONE" && val == "DECK" && effect > 0 {
+        tracker
+            .entities
+            .get(&effect)
+            .and_then(|e| crate::deck_order::fixed_creation(e, tracker.local_player_id))
+    } else {
+        None
+    };
     let ent = tracker.entities.entry(eid).or_insert_with(|| Entity {
         id: eid,
         drawn_turn: turn,
         ..Default::default()
     });
     let prev_zone = ent.zone.clone();
+    let prev_creator = ent.created_by;
 
     match tag {
         "CONTROLLER" => {
@@ -646,6 +669,7 @@ fn apply_entity_tag(eid: i32, tag: &str, val: &str, tracker: &mut GameTracker, d
         "CARDRACE" => ent.race = val.to_string(),
         "BATTLECRY" => ent.battlecry = val == "1",
         "DEATHRATTLE" => ent.deathrattle = val == "1",
+        "DREDGE" => ent.dredge = val == "1",
         "SECRET" => ent.secret = val == "1",
         "COPIED_FROM_ENTITY_ID" => ent.trace.copy = val.parse().unwrap_or_default(),
         "LAST_AFFECTED_BY" => ent.trace.affected = val.parse().unwrap_or_default(),
@@ -685,6 +709,39 @@ fn apply_entity_tag(eid: i32, tag: &str, val: &str, tracker: &mut GameTracker, d
         tag == "ZONE" && val == "SECRET" && ent.controller != tracker.local_player_id && ent.controller > 0;
     let secret_class = ent.card_class.clone();
     let secret_controller = ent.controller;
+
+    if tag == "ZONE"
+        && prev_zone != "DECK"
+        && val == "DECK"
+        && (ent.controller == 0 || ent.controller == tracker.local_player_id)
+    {
+        // 发现后置顶、沉底的牌可能以另一实体入库，先读到空 CardID。
+        if let Some(cid) = tracker.deck_order.discovered(effect).or(creation) {
+            if ent.card_id.is_empty() {
+                ent.card_id = cid;
+                ent.enrich_from_db(db);
+            }
+            ent.trace.generated = true;
+        }
+    }
+    if tag == "ZONE" && prev_zone == "DECK" && val != "DECK"
+        || tag == "CONTROLLER" && ent.controller != tracker.local_player_id
+    {
+        tracker.deck_order.remove(eid);
+    } else if ent.zone == "DECK"
+        && (tag == "ZONE" || (prev_creator == 0 && ent.created_by > 0 && effect == ent.created_by))
+        && (ent.controller == 0 || ent.controller == tracker.local_player_id)
+    {
+        let actor = if tag == "ZONE" { effect } else { ent.created_by };
+        if let Some(src) = tracker.entities.get(&actor) {
+            tracker.deck_order.placed(
+                eid,
+                src,
+                prev_zone != "DECK" || tag != "ZONE",
+                tracker.local_player_id,
+            );
+        }
+    }
 
     if should_register_secret {
         let cls = if !secret_class.is_empty() {
@@ -731,7 +788,7 @@ fn parse_show_entity(payload: &str) -> Option<(i32, String)> {
     Some((eid, card_id))
 }
 
-fn extract_entity_id(s: &str) -> Option<i32> {
+pub(crate) fn extract_entity_id(s: &str) -> Option<i32> {
     static ID_RE: OnceLock<Regex> = OnceLock::new();
     let re = ID_RE.get_or_init(|| Regex::new(r"\b(?:id|Entity)=(\d+)").unwrap());
     re.captures(s).and_then(|c| c[1].parse::<i32>().ok())

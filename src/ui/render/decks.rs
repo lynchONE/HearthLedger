@@ -7,6 +7,7 @@ const BAR: f32 = 28.;
 const STEP: f32 = 27.;
 const MIN_STEP: f32 = 20.;
 const PAD: f32 = 5.;
+const ORDER_STEP: f32 = 25.;
 
 #[derive(Default)]
 pub struct Panel {
@@ -24,6 +25,13 @@ struct Region {
 }
 
 impl Panel {
+    fn order_rows(&self, s: &GameSnapshot) -> usize {
+        if self.folded[3] {
+            0
+        } else {
+            s.deck_order.len().min(5)
+        }
+    }
     pub fn begin_draw(&mut self) {
         self.regions.clear();
     }
@@ -105,9 +113,17 @@ impl Panel {
                 }
             } else {
                 BAR * 3.
+                    + if s.deck_order.is_empty() {
+                        0.
+                    } else {
+                        BAR + ORDER_STEP * self.order_rows(s) as f32
+                    }
             }
     }
     pub fn ideal_height(&self, s: &GameSnapshot, left: bool) -> f32 {
+        if !left && s.mode == GameMode::ArenaDraft && !s.arena_draft.hero_rows.is_empty() {
+            return HEAD + BAR + STEP * s.arena_draft.hero_rows.len() as f32 + PAD;
+        }
         let mut rows = self.rows(s, left);
         if left {
             rows[0] = rows[0].min(6);
@@ -593,7 +609,13 @@ pub(super) fn row(
             y,
             prob_w - 5.,
             h,
-            rgba(155, 201, 232, 1.),
+            if card.draw_prob_pct == 100. {
+                rgba(129, 245, 193, 1.)
+            } else if card.draw_prob_pct == 0. {
+                rgba(154, 146, 156, 1.)
+            } else {
+                rgba(155, 201, 232, 1.)
+            },
         );
     }
     let available = w - 37. - prob_w - reserved;
@@ -614,6 +636,201 @@ pub(super) fn row(
     );
 }
 
+fn known_order(
+    rt: &ID2D1RenderTarget,
+    res: &D2dResources,
+    tiles: &mut TileRenderer<'_>,
+    s: &GameSnapshot,
+    w: f32,
+    y: f32,
+) -> f32 {
+    let visible = tiles.panel.order_rows(s);
+    let n = s.deck_order.len();
+    let limit = n.saturating_sub(visible);
+    let start = tiles.panel.start[3].min(limit);
+    tiles.panel.start[3] = start;
+    let hint = if limit > 0 {
+        format!("{}–{} / {n} ↕", start + 1, start + visible)
+    } else if s.deck_order.iter().filter(|p| p.label == "库底").count() > 1 {
+        "库底顺序未知".into()
+    } else {
+        "已计入牌库".into()
+    };
+    bar(
+        rt,
+        res,
+        tiles.panel,
+        3,
+        y,
+        w,
+        "已知牌序",
+        n as i32,
+        &hint,
+        gold(),
+        visible as f32 * ORDER_STEP,
+        limit,
+    );
+    let mut y = y + BAR;
+    for p in s.deck_order.iter().skip(start).take(visible) {
+        let bottom = p.label == "库底";
+        let (ink, accent) = if bottom {
+            (rgba(55, 46, 78, 1.), rgba(219, 198, 255, 1.))
+        } else {
+            (rgba(20, 72, 63, 1.), rgba(151, 246, 211, 1.))
+        };
+        fill_round_rect(rt, PAD, y, 49., ORDER_STEP - 1., 2., ink);
+        draw_text(
+            rt,
+            &res.font_center_bold,
+            &p.label,
+            PAD,
+            y,
+            49.,
+            ORDER_STEP - 1.,
+            accent,
+        );
+        if p.card.card_id.is_empty() {
+            draw_text(
+                rt,
+                &res.font_small,
+                "牌名未公开",
+                PAD + 60.,
+                y,
+                w - 70.,
+                ORDER_STEP,
+                muted(),
+            );
+            y += ORDER_STEP;
+            continue;
+        }
+        row(
+            rt,
+            res,
+            tiles,
+            PAD + 50.,
+            y,
+            w - PAD * 2. - 50.,
+            ORDER_STEP - 1.,
+            &p.card,
+            false,
+        );
+        if let Some(hit) = tiles.hits.last_mut() {
+            hit.id = format!("order:{}:{}", p.entity, p.card.card_id);
+            hit.rect.left = PAD;
+        }
+        if tiles.panel.impact.as_ref().is_some_and(|imp| {
+            imp.groups.iter().flat_map(|g| &g.hits).any(|t| {
+                t.zone == crate::carddb::impact::Zone::Deck
+                    && t.card_id == p.card.card_id
+                    && (t.entity == 0 || t.entity == p.entity)
+            })
+        }) {
+            stroke_round_rect(
+                rt,
+                PAD,
+                y,
+                w - 2. * PAD,
+                ORDER_STEP - 1.,
+                2.,
+                1.5,
+                rgba(88, 245, 192, 1.),
+            );
+        }
+        y += ORDER_STEP;
+    }
+    y
+}
+
+fn hero_table(rt: &ID2D1RenderTarget, res: &D2dResources, s: &GameSnapshot, w: f32, h: f32) {
+    use crate::ai::picks::heroes::HeroRow;
+    let rows = &s.arena_draft.hero_rows;
+    let mint = rgba(155, 224, 200, 1.);
+    fill_grad_round_rect(
+        rt,
+        0.,
+        0.,
+        w,
+        HEAD,
+        0.,
+        rgba(64, 40, 66, 1.),
+        rgba(30, 25, 38, 1.),
+        true,
+    );
+    fill_round_rect(rt, 0., 0., w, 2., 0., gold());
+    draw_text(rt, &res.font_title, "选择英雄", 12., 0., 100., HEAD, cream());
+    let count = rows.iter().filter(|r| r.slot.is_some()).count();
+    let note = if rows.iter().all(|r| r.estimated_pick.is_none()) {
+        "暂无完整选牌样本".into()
+    } else if rows.iter().any(|r| r.recommended) {
+        "★ 预估选取率最高".into()
+    } else {
+        format!("已识别 {count} / 3 个职业")
+    };
+    draw_text(rt, &res.font_right, &note, 105., 0., w - 116., HEAD, gold());
+    let col = w * 0.27;
+    let x = w - 2. * col - 10.;
+    draw_text(rt, &res.font_small, "职业", 34., HEAD, x - 34., BAR, muted());
+    draw_text(
+        rt,
+        &res.font_right,
+        "预估选取率",
+        x - 15.,
+        HEAD,
+        col + 15.,
+        BAR,
+        gold(),
+    );
+    draw_text(rt, &res.font_right, "胜率", x + col, HEAD, col, BAR, mint);
+    let step = (h - HEAD - BAR - PAD) / rows.len() as f32;
+    for (i, row) in rows.iter().enumerate() {
+        let y = HEAD + BAR + i as f32 * step;
+        let (tint, _) = class_banner_colors(row.class);
+        let bg = if row.recommended {
+            rgba(19, 79, 68, 1.)
+        } else if row.slot.is_some() {
+            rgba(66, 54, 60, 1.)
+        } else {
+            rgba(34, 30, 42, 1.)
+        };
+        fill_round_rect(rt, PAD, y, w - PAD * 2., step - 1., 2., bg);
+        fill_round_rect(rt, PAD, y, 4., step - 1., 1., tint);
+        if let Some(slot) = row.slot {
+            draw_text(
+                rt,
+                &res.font_center_bold,
+                ["左", "中", "右"][slot],
+                10.,
+                y,
+                22.,
+                step,
+                gold(),
+            );
+        }
+        let name = format!("{}{}", row.name, if row.recommended { " ★" } else { "" });
+        draw_text(rt, &res.font_card, &name, 34., y, x - 12., step, cream());
+        draw_text(
+            rt,
+            &res.font_right,
+            &HeroRow::rate(row.estimated_pick),
+            x,
+            y,
+            col,
+            step,
+            gold(),
+        );
+        draw_text(
+            rt,
+            &res.font_right,
+            &HeroRow::rate(row.win_rate),
+            x + col,
+            y,
+            col,
+            step,
+            mint,
+        );
+    }
+}
+
 pub(super) fn render(
     rt: &ID2D1RenderTarget,
     res: &D2dResources,
@@ -627,14 +844,21 @@ pub(super) fn render(
         rt.BeginDraw();
         rt.Clear(Some(&rgba(19, 16, 26, 1.)));
     }
-    header(rt, res, s, w, left);
     let draft = s.mode == GameMode::ArenaDraft;
+    if draft && !left && !s.arena_draft.hero_rows.is_empty() {
+        hero_table(rt, res, s, w, h);
+        return unsafe { rt.EndDraw(None, None) };
+    }
+    header(rt, res, s, w, left);
     let (visible, step) = tiles.panel.layout(s, left, h);
     let rows = tiles.panel.rows(s, left);
     let mut y = HEAD;
     if !draft {
         stats::ribbon(rt, res, tiles, s, left, w, y);
         y += stats::height(s, left);
+        if !left && !s.deck_order.is_empty() {
+            y = known_order(rt, res, tiles, s, w, y);
+        }
     }
     let mut hand_cards = vec![];
     if left {
@@ -788,7 +1012,7 @@ pub(super) fn render(
                 },
                 gold(),
             ),
-            0 => ("剩余卡牌", "单抽概率", rgba(152, 207, 255, 1.)),
+            0 => ("剩余卡牌", "下一抽概率", rgba(152, 207, 255, 1.)),
             1 => ("手牌", "从左到右", rgba(125, 224, 195, 1.)),
             _ if left => ("已打出", "✦ 衍生", gold()),
             _ => ("已打出", "最近优先", gold()),

@@ -296,6 +296,60 @@ impl Resolver<'_> {
     fn board(&mut self, label: &str, zones: &[Zone], condition: &str, targeted: bool) {
         self.collect(label, zones, Filter::from_clause(condition), targeted);
     }
+
+    fn known_draws(&mut self, text: &str) {
+        if self.s.deck_order.is_empty() || text.contains("对手牌库") || text.contains("对手的牌库") {
+            return;
+        }
+        let bottom = (text.contains("探底") && !text.contains("对手探底"))
+            || text.contains("牌库底的")
+            || text.contains("牌库底三张");
+        let top = text.contains("你牌库顶的")
+            || text.contains("你的牌库顶的")
+            || (["抽一张牌", "抽两张牌", "抽三张牌", "抽四张牌"]
+                .iter()
+                .any(|s| text.contains(s))
+                && !text.contains("对手")
+                && !text.contains("洗入")
+                && !text.contains("探底"));
+        if !top && !bottom {
+            return;
+        }
+        let hits: Vec<_> = self
+            .s
+            .deck_order
+            .iter()
+            .filter(|p| {
+                if bottom {
+                    p.label == "库底"
+                } else {
+                    p.label == "下一张"
+                }
+            })
+            .filter(|p| !p.card.card_id.is_empty())
+            .map(|p| Target {
+                zone: Zone::Deck,
+                entity: p.entity,
+                card_id: p.card.card_id.clone(),
+                name: p.card.name.clone(),
+                position: 0,
+                count: 1,
+                cost: p.card.cost,
+                stats: p.label.clone(),
+            })
+            .collect();
+        if !hits.is_empty() {
+            self.impact.groups.push(Group {
+                label: if bottom {
+                    "已知库底 · 不分先后"
+                } else {
+                    "当前牌库顶"
+                }
+                .into(),
+                hits,
+            });
+        }
+    }
     fn rules(&mut self, c: &Card) {
         // 对目标明确的效果使用专用规则，其余只识别明确的牌面语句。
         use Zone::*;
@@ -304,6 +358,7 @@ impl Resolver<'_> {
         let text = c.clean_text().replace([' ', '&'], "");
         let text = text.split('@').next().unwrap_or_default();
         let text = text.split("锻造：").next().unwrap_or_default();
+        self.known_draws(text);
         // 一张牌可能有多个独立作用范围，不能把不同分句的限制混在一起。
         match c.id.trim_start_matches("CORE_") {
             "TTN_468" => {
@@ -614,10 +669,33 @@ mod tests {
                 ),
                 card("target", "MINION", "战吼：选择一个友方随从，使其获得嘲讽。"),
                 card("nothing", "MINION", "战吼：获取一张随机法术牌。"),
+                card("dredge", "MINION", "战吼：探底。"),
+                card("draw", "SPELL", "抽两张牌。"),
             ],
             "test",
         );
         db
+    }
+
+    #[test]
+    fn ordinary_draw_and_dredge_show_separate_known_cards() {
+        let db = db();
+        let mut s = GameSnapshot::default();
+        s.my_hand = vec![entity(1, "dredge", 2), entity(2, "draw", 3)];
+        for (id, label, cid) in [(10, "下一张", "ice"), (11, "库底", "flame")] {
+            s.deck_order.push(crate::deck_order::Positioned {
+                entity: id,
+                label: label.into(),
+                source: "测试".into(),
+                card: crate::gamestate::DeckCardView::from(&entity(id, cid, 2)),
+            });
+        }
+        let dredge = db.impact(&s, 1).unwrap();
+        assert!(dredge.matches(Zone::Deck, 11, "flame"));
+        assert!(!dredge.matches(Zone::Deck, 10, "ice"));
+        let draw = db.impact(&s, 2).unwrap();
+        assert!(draw.matches(Zone::Deck, 10, "ice"));
+        assert!(!draw.matches(Zone::Deck, 11, "flame"));
     }
 
     #[test]

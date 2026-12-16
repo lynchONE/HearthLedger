@@ -238,7 +238,40 @@ fn tracker_images() {
     linked.impact = Some(std::rc::Rc::new(db.impact(&warrior, 2).unwrap()));
     assert_eq!(linked.impact.as_ref().unwrap().groups[0].hits.len(), 1);
     assert_eq!(linked.impact.as_ref().unwrap().groups[1].hits.len(), 4);
+    let mut heroes = GameSnapshot::default();
+    heroes.mode = GameMode::ArenaDraft;
+    heroes.arena_draft.draft_mode = "DRAFTING".into();
+    heroes.arena_draft.hero_rows = crate::ai::picks::heroes::HeroStats::default()
+        .rows(false, &["MAGE", "DEATHKNIGHT", "ROGUE"].map(String::from));
+    for (i, row) in heroes.arena_draft.hero_rows.iter_mut().enumerate() {
+        row.estimated_pick = Some(10. + 7. * i as f64);
+        row.win_rate = Some(51. + i as f64);
+        row.recommended = row.class == "DEATHKNIGHT";
+    }
+    heroes.arena_draft.hero_rows.reverse();
+    let mut ordered = warrior.clone();
+    ordered.deck_order = ["BE_999", "BE_554", "VAC_408"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, cid)| {
+            let card = DeckCardView::from(&make(20 + i as i32, cid));
+            ordered.my_deck_remaining.push(card.clone());
+            crate::deck_order::Positioned {
+                label: if i == 0 { "下一张" } else { "库底" }.into(),
+                source: "K9-0型机械狗".into(),
+                entity: 20 + i as i32,
+                card,
+            }
+        })
+        .collect();
+    ordered.my_deck_count = ordered.my_deck_remaining.len() as i32;
+    for c in &mut ordered.my_deck_remaining {
+        c.draw_prob_pct = if c.card_id == "BE_999" { 100. } else { 0. };
+    }
     for (name, snap, left) in [
+        ("deck-order", &ordered, false),
+        ("heroes", &heroes, false),
+        ("hero-badges", &heroes, false),
         ("linked", &warrior, false),
         ("linked-rows", &warrior, false),
         ("badges", &s, false),
@@ -260,6 +293,8 @@ fn tracker_images() {
         }
         let preview = matches!(name, "secrets" | "clue" | "linked");
         let (w, h) = match name {
+            "heroes" => (250., panel.ideal_height(snap, false)),
+            "hero-badges" => (690., 39.),
             "badges" => (372., 90.),
             "clue" => (clue.width(), clue.height()),
             "linked" => (linked.width(), linked.height()),
@@ -311,6 +346,10 @@ fn tracker_images() {
                     rt.EndDraw(None, None).unwrap();
                 }
                 assert_eq!(hits.len(), 7);
+            } else if name == "hero-badges" {
+                render_badges(&rt, &res, &mut tiles, snap, &AiAdvice::default(), w, h).unwrap();
+                assert!(hits.is_empty());
+                break;
             } else if name == "badges" {
                 render_badges(&rt, &res, &mut tiles, snap, &tips, w, h).unwrap();
                 assert_eq!(hits.len(), 10);
@@ -354,15 +393,19 @@ fn tracker_images() {
         if !preview
             && !matches!(
                 name,
-                "badges" | "icons" | "opening" | "second" | "cthun" | "school"
+                "badges" | "icons" | "opening" | "second" | "cthun" | "school" | "heroes" | "hero-badges"
             )
         {
             assert!(!hits.is_empty());
             let top = panel.regions[0].top;
             assert!(panel.interact(top + 5., 0));
-            assert!(panel.folded[0]);
+            let slot = if name == "deck-order" { 3 } else { 0 };
+            assert!(panel.folded[slot]);
             assert!(panel.interact(top + 5., 0));
-            assert!(!panel.folded[0]);
+            assert!(!panel.folded[slot]);
+            if name == "deck-order" {
+                assert_eq!(hits.iter().filter(|h| h.id.starts_with("order:")).count(), 3);
+            }
         }
         if name == "linked-rows" {
             assert!(hits.iter().any(|h| h.id == "hand:2:TTN_468"));

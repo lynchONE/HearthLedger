@@ -63,6 +63,31 @@ pub fn evaluate_arena_draft(snap: &GameSnapshot) -> AiAdvice {
 
 pub fn evaluate_with_stats(snap: &GameSnapshot, stats: &PickStats) -> AiAdvice {
     let draft = &snap.arena_draft;
+    if draft.choosing_hero() {
+        use crate::ai::picks::heroes::HeroRow;
+        let best = draft.hero_rows.iter().find(|r| r.recommended);
+        return AiAdvice {
+            headline: best
+                .map(|r| format!("推荐{} · 预估选取率最高", r.name))
+                .unwrap_or_else(|| "竞技场 · 选择英雄".into()),
+            summary: "按各职业选牌样本量估算选取率，胜率按实际对局统计。候选未齐时可查看右侧职业列表。"
+                .into(),
+            steps: draft
+                .hero_rows
+                .iter()
+                .filter_map(|r| {
+                    Some(format!(
+                        "{} · {}　预估选取率 {}　胜率 {}",
+                        ["左", "中", "右"][r.slot?],
+                        r.name,
+                        HeroRow::rate(r.estimated_pick),
+                        HeroRow::rate(r.win_rate)
+                    ))
+                })
+                .collect(),
+            ..Default::default()
+        };
+    }
     let picked = &draft.picked_cards;
     let sample = |slot: usize, card: &Card| {
         let (counts, class_counts) = if draft.team_preview || snap.is_demo {

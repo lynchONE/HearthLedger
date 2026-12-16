@@ -177,6 +177,7 @@ fn dispatch_action(rt: &Arc<SharedRuntime>, body: &Value) -> Value {
                 rt.recompute_snapshot_and_advice();
             }
             rt.sync_picks.store(true, Ordering::Relaxed);
+            rt.sync_heroes.store(true, Ordering::Relaxed);
             json!({"ok":true,"message":"正在更新本补丁的竞技场选取率"})
         }
         "setup_log" => {
@@ -234,6 +235,30 @@ fn dispatch_action(rt: &Arc<SharedRuntime>, body: &Value) -> Value {
         "arena_ocr" => {
             rt.trigger_arena_ocr_async();
             json!({ "ok": true, "message": "请在 10 秒内切回炉石选牌画面" })
+        }
+        "hero_options" => {
+            let Ok(options) = serde_json::from_value::<[String; 3]>(body["classes"].clone()) else {
+                return json!({"error":"请选择三个职业"});
+            };
+            if options.iter().enumerate().any(|(i, c)| {
+                !crate::ai::picks::heroes::CLASSES.contains(&c.as_str()) || options[..i].contains(c)
+            }) {
+                return json!({"error":"请选择三个不同的职业"});
+            }
+            {
+                let mut tr = rt.tracker.lock().unwrap();
+                if tr.mode != crate::gamestate::GameMode::ArenaDraft
+                    || !tr.arena_draft.choosing_hero()
+                    || body["deck_id"].as_str() != Some(&tr.arena_draft.deck_id)
+                    || rt.preview.lock().unwrap().is_some()
+                {
+                    return json!({"error":"本轮英雄选择已结束"});
+                }
+                tr.arena_draft.hero_options = options;
+                tr.arena_draft.ocr_note = "手动指定候选职业".into();
+            }
+            rt.recompute_snapshot_and_advice();
+            json!({"ok":true,"message":"已更新候选职业，请回游戏选择英雄"})
         }
         "arena_eval" => {
             let cls = body["hero_class"].as_str().unwrap_or("MAGE");

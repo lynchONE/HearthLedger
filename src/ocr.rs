@@ -124,6 +124,48 @@ pub type DraftSlots = [Option<Card>; 3];
 
 const DRAFT_X: [f32; 3] = [-0.415, -0.158, 0.100];
 
+fn hero_class_in(text: &str) -> Option<&'static str> {
+    use crate::ai::picks::heroes::CLASSES;
+    let text = compact(text);
+    let names = [
+        "加尔鲁什",
+        "萨尔",
+        "瓦莉拉",
+        "乌瑟尔",
+        "雷克萨",
+        "玛法里奥",
+        "古尔丹",
+        "吉安娜",
+        "安度因",
+        "伊利丹",
+        "阿尔萨斯",
+    ];
+    let mut matches = CLASSES.into_iter().zip(names).filter(|(class, name)| {
+        text.contains(class_cn(class))
+            || text.contains(*name)
+            || (*class == "SHAMAN" && text.contains("萨满"))
+            || (*class == "DEATHKNIGHT" && text.contains("巫妖王"))
+    });
+    let (class, _) = matches.next()?;
+    matches.next().is_none().then_some(class)
+}
+
+pub fn scan_heroes(client: WindowRect) -> [String; 3] {
+    let options = DRAFT_X.map(|x| {
+        let strip = Strip::capture(region(client, x, 0.466, 0.25, 0.32)).ok()?;
+        // 白色描边文字和浅底深色职业名分两次读取，避免把卡名当职业。
+        [155, 0]
+            .into_iter()
+            .find_map(|threshold| hero_class_in(&strip.read(0., threshold).ok()?))
+    });
+    options.map(|class| {
+        class
+            .filter(|_| options.iter().filter(|&&c| c == class).count() == 1)
+            .unwrap_or_default()
+            .to_string()
+    })
+}
+
 // 只保留三条卡名的分块亮度，避开会动的金卡插画、边缘高光及下方助手标签。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftFrame {
@@ -886,6 +928,37 @@ pub(crate) mod tests {
             }))
         });
     }
+    #[test]
+    fn hero_names_and_class_labels_must_be_unambiguous() {
+        assert_eq!(hero_class_in("吉 安 娜 · 普罗德摩尔\n法 师"), Some("MAGE"));
+        assert_eq!(hero_class_in("死亡 骑士"), Some("DEATHKNIGHT"));
+        assert_eq!(hero_class_in("雷克萨"), Some("HUNTER"));
+        assert_eq!(hero_class_in("萨尔\n萨满祭司"), Some("SHAMAN"));
+        assert_eq!(hero_class_in("战士 术士"), None);
+        assert_eq!(hero_class_in("选择英雄"), None);
+    }
+
+    #[test]
+    #[ignore = "需要一张选英雄画面及从左到右的职业代号"]
+    fn hero_screenshot() {
+        use windows::Win32::System::Com::*;
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
+        set_image();
+        let client = IMAGE.with(|img| {
+            let src = img.borrow();
+            let src = src.as_ref().unwrap();
+            WindowRect {
+                left: 0,
+                top: 0,
+                right: src.w as i32,
+                bottom: src.h as i32,
+            }
+        });
+        let found = scan_heroes(client);
+        unsafe { CoUninitialize() };
+        assert_eq!(found.join(","), std::env::var("HEARTHLEDGER_HEROES").unwrap());
+    }
+
     #[test]
     fn draft_frame_requires_all_three_banners() {
         let old = DraftFrame {

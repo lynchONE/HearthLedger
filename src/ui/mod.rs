@@ -66,7 +66,8 @@ fn visible_panels(
             || (cfg.show_mulligan && snap.opening_count() > 0)
             || (draft
                 && cfg.show_draft_scores
-                && (!snap.arena_draft.current_choices.is_empty()
+                && (snap.arena_draft.hero_rows.iter().any(|r| r.slot.is_some())
+                    || !snap.arena_draft.current_choices.is_empty()
                     || snap.arena_draft.pending_slots.is_some())
                 && (cfg.auto_arena || snap.arena_draft.ocr_note != AUTO_DRAFT)),
     ]
@@ -77,6 +78,7 @@ const AUTO_DRAFT: &str = "自动识别 · 选取率";
 fn same_pick(a: &crate::gamestate::ArenaDraftState, b: &crate::gamestate::ArenaDraftState) -> bool {
     a.deck_id == b.deck_id
         && a.hero_class == b.hero_class
+        && a.hero_options == b.hero_options
         && a.draft_mode == b.draft_mode
         && a.picked_cards
             .iter()
@@ -106,6 +108,9 @@ pub struct SharedRuntime {
     pub tracker: Mutex<GameTracker>,
     recompute: Mutex<()>,
     pub pick_stats: RwLock<ai::picks::PickStats>,
+    hero_stats: RwLock<ai::picks::heroes::HeroStats>,
+    hero_history: Mutex<ai::picks::heroes::Personal>,
+    sync_heroes: AtomicBool,
     pub sync_picks: AtomicBool,
     forecast: RwLock<Option<(crate::opponent::forecast::Pool, crate::opponent::forecast::Model)>>,
     preview: Mutex<Option<GameSnapshot>>,
@@ -129,6 +134,11 @@ impl SharedRuntime {
 
         Arc::new(Self {
             pick_stats: RwLock::new(Default::default()),
+            hero_stats: RwLock::new(Default::default()),
+            hero_history: Mutex::new(ai::picks::heroes::Personal::read(std::path::Path::new(
+                &cfg.data_dir,
+            ))),
+            sync_heroes: AtomicBool::new(false),
             sync_picks: AtomicBool::new(false),
             forecast: RwLock::new(None),
             config: RwLock::new(cfg),
@@ -189,6 +199,21 @@ impl SharedRuntime {
                 .clone()
                 .unwrap_or_else(|| tr.snapshot(&self.card_db))
         };
+        if snap.mode == GameMode::ArenaDraft && snap.arena_draft.choosing_hero() {
+            let cfg = self.config.read().unwrap();
+            snap.mode_detail = "竞技场 · 选择英雄".into();
+            if cfg.overlay.show_draft_scores {
+                snap.arena_draft.hero_rows = self
+                    .hero_stats
+                    .read()
+                    .unwrap()
+                    .rows(cfg.overlay.underground_stats, &snap.arena_draft.hero_options);
+                self.hero_history
+                    .lock()
+                    .unwrap()
+                    .apply(cfg.overlay.underground_stats, &mut snap.arena_draft.hero_rows);
+            }
+        }
         if self.config.read().unwrap().overlay.opponent_forecast {
             if let Some(key) = crate::opponent::forecast::Pool::for_game(&snap) {
                 if let Some((_, model)) = self.forecast.read().unwrap().as_ref().filter(|(k, _)| k == &key) {
@@ -258,20 +283,52 @@ impl SharedRuntime {
             && !self.overlays_hidden_manual.load(Ordering::Relaxed)
     }
 
+    fn scan_heroes(
+        &self,
+        draft: &crate::gamestate::ArenaDraftState,
+        manual: bool,
+        window: impl Fn() -> Option<HearthstoneWindow>,
+    ) -> Option<usize> {
+        let hs = window().filter(|h| h.is_foreground && !h.is_minimized)?;
+        let options = ocr::scan_heroes(hs.client);
+        let count = options.iter().filter(|s| !s.is_empty()).count();
+        if window() != Some(hs) || (!manual && !self.can_scan()) {
+            return None;
+        }
+        {
+            let mut tr = self.tracker.lock().unwrap();
+            if tr.mode != GameMode::ArenaDraft
+                || !same_pick(draft, &tr.arena_draft)
+                || self.preview.lock().unwrap().is_some()
+            {
+                return None;
+            }
+            if !manual && count <= draft.hero_options.iter().filter(|s| !s.is_empty()).count() {
+                return Some(count);
+            }
+            tr.arena_draft.hero_options = options;
+            tr.arena_draft.ocr_note = if manual { "手动识别英雄" } else { AUTO_DRAFT }.into();
+        }
+        self.recompute_snapshot_and_advice();
+        Some(count)
+    }
+
     // OCR 在独立线程运行，识别期间不占用日志锁。每次提交前复核炉石窗口与本轮选择。
     fn poll_draft(&self, misses: &mut u8, find_hearthstone_window: impl Fn() -> Option<HearthstoneWindow>) {
         let recommend = self.can_scan();
         let mut draft = {
             let s = self.snapshot.read().unwrap();
-            if s.is_demo
-                || s.mode != GameMode::ArenaDraft
-                || s.arena_draft.draft_mode != "DRAFTING"
-                || s.arena_draft.hero_class.is_empty()
-            {
+            if s.is_demo || s.mode != GameMode::ArenaDraft || s.arena_draft.draft_mode != "DRAFTING" {
                 return;
             }
             s.arena_draft.clone()
         };
+        if draft.hero_class.is_empty() {
+            if recommend && draft.choosing_hero() && draft.hero_options.iter().any(String::is_empty) {
+                self.scan_heroes(&draft, false, find_hearthstone_window);
+            }
+            return;
+        }
         // 套牌核对独立于推荐栏，关掉选取率也要跟踪开局团队。
         let verify = !draft.team_clicks.is_empty() && {
             let cfg = self.config.read().unwrap();
@@ -480,6 +537,18 @@ impl SharedRuntime {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let llm_cfg = rt.config.read().unwrap().llm.clone();
             let draft = rt.tracker.lock().unwrap().arena_draft.clone();
+            if draft.choosing_hero() {
+                if let Some(n) = rt.scan_heroes(&draft, true, find_hearthstone_window) {
+                    rt.push_feedback(
+                        format!("已识别 {n} / 3 个职业"),
+                        "右侧列表可查看全部职业的预估选取率和胜率",
+                    );
+                } else {
+                    rt.push_feedback("已跳过英雄识别", "请确认炉石在前台且仍在选择英雄。");
+                }
+                CoUninitialize();
+                return;
+            }
             let hero_cls = draft.hero_class.clone();
 
             let scan = || {
@@ -644,6 +713,7 @@ impl UiController {
         let hs = *self.runtime.hs_window.read().unwrap();
         let snap = self.runtime.snapshot.read().unwrap();
         let snap_mode = snap.mode;
+        let choosing_hero = snap.arena_draft.choosing_hero();
         let [left, right, badges] = visible_panels(
             &cfg.overlay,
             hs,
@@ -683,7 +753,8 @@ impl UiController {
                 let center = c.left + c.width() / 2 - (height * 0.158) as i32;
                 let half = (height * 0.387) as i32;
                 badges_scale = (height / 1100.).clamp(0.85, 2.8);
-                let top = c.top + (height * 0.542) as i32;
+                let y = if choosing_hero { 0.641 } else { 0.542 };
+                let top = c.top + (height * y) as i32;
                 layout.badges = tracker::WindowRect {
                     left: center - half,
                     right: center + half,
@@ -702,7 +773,7 @@ impl UiController {
         }
         self.badges_overlay.set_opacity(cfg.overlay.opacity);
         self.badges_overlay
-            .set_click_through(opening > 0 || slots > 0 || cfg.overlay.click_through);
+            .set_click_through(opening > 0 || slots > 0 || choosing_hero || cfg.overlay.click_through);
         for ov in [&mut self.left_overlay, &mut self.right_overlay] {
             ov.set_opacity(cfg.overlay.opacity);
             ov.set_click_through(cfg.overlay.click_through);
@@ -802,6 +873,27 @@ impl UiController {
             }
             let mut view = db.card_preview(card, &snap.my_class, snap.mode == GameMode::ArenaMatch);
             view.impact = db.impact(&snap, eid).map(Rc::new);
+            view
+        } else if let Some(key) = id.strip_prefix("order:") {
+            let Some((eid, cid)) = key.split_once(':') else {
+                return;
+            };
+            let Some(p) = snap
+                .deck_order
+                .iter()
+                .find(|p| Some(p.entity) == eid.parse().ok() && p.card.card_id == cid)
+            else {
+                return;
+            };
+            let Some(card) = db.get_by_id(cid) else { return };
+            let mut view = db.card_preview(card, &snap.my_class, snap.mode == GameMode::ArenaMatch);
+            let detail = if p.label == "库底" {
+                "已知在牌库底部，列表不表示库底牌的先后顺序。"
+            } else {
+                "按从牌库顶正常抽牌计算。定向检索、从库底抽牌和洗牌可能改变结果。"
+            };
+            view.effects
+                .insert(0, (format!("{} · {}", p.label, p.source), detail.into()));
             view
         } else if let Some(key) = id.strip_prefix("counter:") {
             let Some((side, idx)) = key.split_once(':') else {
@@ -972,6 +1064,9 @@ impl UiController {
         drop(cfg);
         if let Err(e) = saved {
             self.runtime.push_feedback("窗口设置未保存", e);
+        }
+        if cmd == CMD_TOGGLE_DRAFT {
+            self.runtime.recompute_snapshot_and_advice();
         }
         self.apply_layout_and_style();
     }
@@ -1146,7 +1241,27 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
             }
             let log_changed = if hs_now.is_some() {
                 let mut tr = bg_rt.tracker.lock().unwrap();
-                watcher.poll(&cfg_snap, &mut tr, &bg_rt.card_db)
+                let before = &tr.arena_draft;
+                let offer = (tr.mode == GameMode::ArenaDraft
+                    && before.choosing_hero()
+                    && !before.deck_id.is_empty()
+                    && before.hero_options.iter().all(|s| !s.is_empty()))
+                .then(|| (before.deck_id.clone(), before.hero_options.clone()));
+                let changed = watcher.poll(&cfg_snap, &mut tr, &bg_rt.card_db);
+                if let Some((id, options)) = offer.filter(|_| changed) {
+                    let after = &tr.arena_draft;
+                    if after.deck_id == id && !after.hero_class.is_empty() {
+                        let class = after.hero_class.clone();
+                        drop(tr);
+                        let mut history = bg_rt.hero_history.lock().unwrap();
+                        if history.record(cfg_snap.overlay.underground_stats, &options, &class) {
+                            if let Err(e) = history.save(std::path::Path::new(&cfg_snap.data_dir)) {
+                                *bg_rt.dashboard_log.write().unwrap() = format!("个人英雄选取率保存失败 {e}");
+                            }
+                        }
+                    }
+                }
+                changed
             } else if last_hs.is_some() {
                 watcher = LogWatcher::new();
                 bg_rt.tracker.lock().unwrap().leave_game();
@@ -1215,6 +1330,33 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
                 model_rt.recompute_snapshot_and_advice();
             }
             thread::sleep(Duration::from_millis(950));
+        }
+    });
+    // 选英雄通常只有几秒。提前准备职业表，慢请求不阻塞单卡推荐和 OCR。
+    let hero_rt = Arc::clone(&runtime);
+    thread::spawn(move || {
+        let mut last = None;
+        let mut next = std::time::Instant::now();
+        while !hero_rt.stop_flag.load(Ordering::Relaxed) {
+            let (dir, mode, enabled) = {
+                let cfg = hero_rt.config.read().unwrap();
+                (
+                    cfg.data_dir.clone(),
+                    cfg.overlay.underground_stats,
+                    cfg.overlay.show_draft_scores,
+                )
+            };
+            let force = hero_rt.sync_heroes.swap(false, Ordering::Relaxed);
+            if force || (enabled && (last != Some(mode) || std::time::Instant::now() >= next)) {
+                let stats = ai::picks::heroes::HeroStats::fetch(std::path::Path::new(&dir), mode, force);
+                if hero_rt.config.read().unwrap().overlay.underground_stats == mode {
+                    *hero_rt.hero_stats.write().unwrap() = stats;
+                    hero_rt.recompute_snapshot_and_advice();
+                    last = Some(mode);
+                    next = std::time::Instant::now() + Duration::from_secs(1800);
+                }
+            }
+            thread::sleep(Duration::from_millis(900));
         }
     });
     let picks_rt = Arc::clone(&runtime);
@@ -1407,6 +1549,45 @@ unsafe extern "system" fn host_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hero_choices_end_with_log_confirmation_and_cannot_enter_the_deck() {
+        use crate::parser::arena::parse_arena_log_line;
+        let rt = SharedRuntime::new(
+            AppConfig::default_with_data_dir("target/test-fixtures"),
+            CardDb::new(std::path::Path::new("target/test-fixtures")),
+        );
+        let log = |s| parse_arena_log_line(s, &mut rt.tracker.lock().unwrap(), &rt.card_db);
+        assert!(log("DraftManager.OnBegin - Got new draft deck with ID: 123"));
+        assert!(log("SetDraftMode - DRAFTING"));
+        rt.recompute_snapshot_and_advice();
+        let start = rt.snapshot.read().unwrap().arena_draft.clone();
+        assert!(start.choosing_hero());
+        assert_eq!(start.hero_rows.len(), 11);
+        rt.tracker.lock().unwrap().arena_draft.hero_options = ["MAGE", "HUNTER", "DRUID"].map(String::from);
+        rt.recompute_snapshot_and_advice();
+        let (s, adv) = rt.snapshot_with_advice();
+        assert_eq!(adv.steps.len(), 3);
+        assert!(adv.arena_picks.is_empty());
+        assert!(!same_pick(&start, &s.arena_draft));
+        assert!(log("Client chooses: 雷克萨 (HERO_05)"));
+        assert!(log("DraftManager.OnChosen(): hero=HERO_05"));
+        rt.recompute_snapshot_and_advice();
+        let d = rt.snapshot.read().unwrap().arena_draft.clone();
+        assert!(!same_pick(&s.arena_draft, &d));
+        assert_eq!(d.hero_class, "HUNTER");
+        assert_eq!(d.deck_id, "123");
+        assert!(d.hero_rows.is_empty() && d.hero_options.iter().all(String::is_empty));
+        assert!(d.picked_cards.is_empty());
+        assert_eq!(d.pick_number, 1);
+        let card = rt.card_db.get_by_id("CS2_029").unwrap();
+        rt.tracker
+            .lock()
+            .unwrap()
+            .set_arena_choices("HUNTER", vec![card; 3], AUTO_DRAFT.into());
+        rt.recompute_snapshot_and_advice();
+        assert_eq!(rt.advice.read().unwrap().arena_picks.len(), 3);
+    }
 
     #[test]
     fn preview_does_not_replace_live_deck() {
