@@ -635,7 +635,7 @@ mod tests {
 
     #[test]
     fn test_power_parser_full_match_flow() {
-        let tmp = std::env::temp_dir().join("battletools_power_test");
+        let tmp = std::env::temp_dir().join("hearthledger_power_test");
         let _ = fs::remove_dir_all(&tmp);
         let db = CardDb::new(&tmp);
         let mut tracker = GameTracker::new(Vec::new());
@@ -722,7 +722,7 @@ mod tests {
 
     #[test]
     fn test_secret_elimination_and_quest_progress() {
-        let tmp = std::env::temp_dir().join("battletools_secret_quest_test");
+        let tmp = std::env::temp_dir().join("hearthledger_secret_quest_test");
         let _ = fs::remove_dir_all(&tmp);
         let db = CardDb::new(&tmp);
         let quests = vec![crate::config::QuestItem {

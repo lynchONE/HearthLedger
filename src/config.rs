@@ -261,7 +261,7 @@ mod tests {
 
     #[test]
     fn test_config_roundtrip() {
-        let tmp = std::env::temp_dir().join("battletools_cfg_test");
+        let tmp = std::env::temp_dir().join("hearthledger_cfg_test");
         let _ = fs::remove_dir_all(&tmp);
         let mut cfg = AppConfig::load_or_create(&tmp).expect("应当成功创建默认配置");
         assert_eq!(cfg.quests.len(), 3);

@@ -94,7 +94,7 @@ fn show_fatal_error(msg: &str) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 
-    let title = ui::render::to_wide_null("BattleTools 启动失败");
+    let title = ui::render::to_wide_null("HearthLedger 启动失败");
     let body = ui::render::to_wide_null(msg);
     unsafe {
         let _ = MessageBoxW(
@@ -108,5 +108,5 @@ fn show_fatal_error(msg: &str) {
 
 #[cfg(not(windows))]
 fn show_fatal_error(msg: &str) {
-    eprintln!("BattleTools 启动失败: {}", msg);
+    eprintln!("HearthLedger 启动失败: {}", msg);
 }

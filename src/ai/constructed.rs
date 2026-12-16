@@ -625,7 +625,7 @@ mod tests {
 
     #[test]
     fn test_demo_constructed_exact_lethal() {
-        let tmp = std::env::temp_dir().join("battletools_ai_lethal_test");
+        let tmp = std::env::temp_dir().join("hearthledger_ai_lethal_test");
         let _ = fs::remove_dir_all(&tmp);
         let db = CardDb::new(&tmp);
         let mut tracker = GameTracker::new(Vec::new());

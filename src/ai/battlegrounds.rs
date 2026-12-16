@@ -156,7 +156,7 @@ mod tests {
 
     #[test]
     fn test_battlegrounds_triple_and_opponent_advice() {
-        let tmp = std::env::temp_dir().join("battletools_bg_ai_test");
+        let tmp = std::env::temp_dir().join("hearthledger_bg_ai_test");
         let _ = fs::remove_dir_all(&tmp);
         let db = CardDb::new(&tmp);
         let mut tracker = GameTracker::new(Vec::new());

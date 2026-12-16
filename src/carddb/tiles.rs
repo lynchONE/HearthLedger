@@ -136,7 +136,7 @@ impl TileCache {
             let agent = ureq::AgentBuilder::new()
                 .timeout_connect(Duration::from_secs(6))
                 .timeout_read(Duration::from_secs(10))
-                .user_agent("BattleTools-Hearthstone-Assistant/0.2")
+                .user_agent("HearthLedger-Hearthstone-Assistant/0.2")
                 .build();
             if url.is_empty() {
                 url = super::official::child_image(&agent, art.dbf, self.full).unwrap_or_default();

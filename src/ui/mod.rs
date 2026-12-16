@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const WM_APP_HOVER: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 4;
-const HOST_CLASS_NAME: &str = "BattleToolsHostMessageClass";
+const HOST_CLASS_NAME: &str = "HearthLedgerHostMessageClass";
 
 // 统一主控面板状态与原生窗口的显示条件。
 fn visible_panels(
@@ -979,7 +979,7 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
 
     let left_overlay = OverlayWindow::create(
         OverlayKind::Left,
-        "BattleTools 左侧记牌与情报悬浮窗",
+        "HearthLedger 左侧记牌与情报悬浮窗",
         layout.left,
         layout.scale,
         cfg.overlay.opacity,
@@ -991,7 +991,7 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
     )?;
     let right_overlay = OverlayWindow::create(
         OverlayKind::Right,
-        "BattleTools 右侧牌库与任务悬浮窗",
+        "HearthLedger 右侧牌库与任务悬浮窗",
         layout.right,
         layout.scale,
         cfg.overlay.opacity,
@@ -1003,7 +1003,7 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
     )?;
     let badges_overlay = OverlayWindow::create(
         OverlayKind::Badges,
-        "BattleTools 起手留换与选牌提示",
+        "HearthLedger 起手留换与选牌提示",
         layout.badges,
         layout.scale,
         cfg.overlay.opacity,
@@ -1016,7 +1016,7 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
 
     let card_preview = OverlayWindow::create(
         OverlayKind::Preview,
-        "BattleTools 卡牌详情",
+        "HearthLedger 卡牌详情",
         layout.right,
         layout.scale,
         1.,
@@ -1197,7 +1197,7 @@ fn create_host_window(controller: *mut UiController) -> Result<HWND, String> {
     unsafe {
         let hinst = GetModuleHandleW(PCWSTR::null()).map_err(|e| format!("获取模块句柄失败: {}", e))?;
         let cls = to_wide_null(HOST_CLASS_NAME);
-        let title = to_wide_null("BattleToolsHost");
+        let title = to_wide_null("HearthLedgerHost");
         let ud = Box::into_raw(Box::new(HostUserData { ptr: controller }));
         CreateWindowExW(
             Default::default(),
@@ -1387,7 +1387,7 @@ mod tests {
             AppConfig::default_with_data_dir(dir),
             CardDb::new(std::path::Path::new(dir)),
         );
-        if std::env::var_os("BT_TEST_FEED").is_some() {
+        if std::env::var_os("HEARTHLEDGER_TEST_FEED").is_some() {
             *rt.pick_stats.write().unwrap() = ai::picks::PickStats::fetch(dir, false, "WARRIOR", false);
         }
         let window = |client| {
@@ -1411,7 +1411,7 @@ mod tests {
             top: -181,
             bottom: 1829,
         };
-        ocr::tests::load_image("BT_PREVIOUS");
+        ocr::tests::load_image("HEARTHLEDGER_PREVIOUS");
         let frame = ocr::draft_frame(old).unwrap();
         let card = rt.card_db.get_by_id("VAC_337").unwrap();
         {
@@ -1426,7 +1426,7 @@ mod tests {
         let mut misses = 0;
         rt.poll_draft(&mut misses, || window(old));
         assert!(rt.advice.read().unwrap().arena_picks.is_empty());
-        ocr::tests::load_image("BT_SCREENSHOT");
+        ocr::tests::load_image("HEARTHLEDGER_SCREENSHOT");
         assert!(!frame.matches(&ocr::draft_frame(next).unwrap()));
         // 即使选牌日志漏读、旧轮结果完整或只识别出部分位置，也不能复用它们。
         for partial in [false, true] {

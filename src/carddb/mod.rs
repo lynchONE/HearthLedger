@@ -623,7 +623,7 @@ mod tests {
 
     #[test]
     fn test_fuzzy_and_ocr_card_search() {
-        let tmp = std::env::temp_dir().join("battletools_carddb_test");
+        let tmp = std::env::temp_dir().join("hearthledger_carddb_test");
         let _ = fs::remove_dir_all(&tmp);
         let db = CardDb::new(&tmp);
 

@@ -867,7 +867,7 @@ pub(crate) mod tests {
         })
     }
     fn set_image() {
-        load_image("BT_SCREENSHOT");
+        load_image("HEARTHLEDGER_SCREENSHOT");
     }
     pub(crate) fn load_image(key: &str) {
         let data = std::fs::read(std::env::var(key).unwrap()).unwrap();
@@ -919,7 +919,7 @@ pub(crate) mod tests {
         assert_eq!(classify_prompt("选择一位英雄"), None);
     }
     #[test]
-    #[ignore = "需要炉石在前台选牌，设置 BT_HERO 为当前职业"]
+    #[ignore = "需要炉石在前台选牌，设置 HEARTHLEDGER_HERO 为当前职业"]
     fn current_offers() {
         use windows::Win32::System::Com::*;
         unsafe {
@@ -929,7 +929,7 @@ pub(crate) mod tests {
         unsafe {
             let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
-        let hero = std::env::var("BT_HERO").unwrap();
+        let hero = std::env::var("HEARTHLEDGER_HERO").unwrap();
         let db = CardDb::new(std::path::Path::new("target/release/data"));
         let client = find_hearthstone_window()
             .filter(|h| h.is_foreground && !h.is_minimized)
@@ -1090,7 +1090,7 @@ pub(crate) mod tests {
             tr.set_arena_choices("HUNTER", cards, String::new());
             let advice = crate::ai::arena::evaluate_arena_draft(&tr.snapshot(&db));
             assert_eq!(advice.arena_picks.len(), 3);
-            if std::env::var_os("BT_TEST_FEED").is_some() {
+            if std::env::var_os("HEARTHLEDGER_TEST_FEED").is_some() {
                 let stats = crate::ai::picks::PickStats::fetch("target/release/data", false, "HUNTER", false);
                 let weighted = crate::ai::arena::evaluate_with_stats(&tr.snapshot(&db), &stats);
                 for p in &weighted.arena_picks {

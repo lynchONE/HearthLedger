@@ -73,7 +73,7 @@ pub fn shift_pressed() -> bool {
     unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 }
 }
 pub const WM_PREVIEW_SCROLL: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 5;
-const OVERLAY_CLASS_NAME: &str = "BattleToolsDirect2DOverlayClass";
+const OVERLAY_CLASS_NAME: &str = "HearthLedgerDirect2DOverlayClass";
 
 impl OverlayWindow {
     pub fn register_class() -> Result<(), String> {

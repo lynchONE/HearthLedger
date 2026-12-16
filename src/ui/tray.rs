@@ -59,7 +59,7 @@ pub fn add_tray_icon(hwnd: HWND) -> Result<(), String> {
             ..Default::default()
         };
 
-        let tip = "BattleTools · 炉石记牌器（双击打开面板 / 右键菜单）";
+        let tip = "HearthLedger · 炉石记牌器（双击打开面板 / 右键菜单）";
         for (dst, src) in nid.szTip.iter_mut().zip(tip.encode_utf16()) {
             *dst = src;
         }
@@ -156,7 +156,7 @@ pub fn show_tray_menu(
         add_item(CMD_SETUP_LOG_CONFIG, "一键配置炉石 log.config");
         add_item(CMD_SYNC_CARDS, "同步最新中文全量卡牌库");
         add_sep();
-        add_item(CMD_EXIT, "退出 BattleTools");
+        add_item(CMD_EXIT, "退出 HearthLedger");
 
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);

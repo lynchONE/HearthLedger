@@ -1050,7 +1050,7 @@ mod tests {
     #[test]
     #[ignore = "需要本机日志目录和官方卡库"]
     fn replay_installed_match() {
-        let dir = PathBuf::from(std::env::var("BT_REPLAY_DIR").unwrap());
+        let dir = PathBuf::from(std::env::var("HEARTHLEDGER_REPLAY_DIR").unwrap());
         let db = CardDb::new(Path::new("target/release/data"));
         let mut tr = GameTracker::new(vec![]);
         let mut watcher = LogWatcher::new();

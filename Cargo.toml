@@ -1,8 +1,8 @@
 [package]
-name = "battletools"
+name = "hearthledger"
 version = "0.1.0"
 edition = "2021"
-description = "炉石传说原生 Windows 全模式记牌器与 AI 参谋悬浮窗（低内存、零浏览器内核、纯日志/被动只读合规）"
+description = "HearthLedger — Hearthstone deck tracker for Windows with Arena pick rates and mulligan tips"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

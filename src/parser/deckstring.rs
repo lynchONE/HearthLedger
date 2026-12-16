@@ -213,7 +213,7 @@ mod tests {
 
     #[test]
     fn test_deckstring_encode_decode() {
-        let tmp = std::env::temp_dir().join("battletools_deck_test");
+        let tmp = std::env::temp_dir().join("hearthledger_deck_test");
         let _ = fs::remove_dir_all(&tmp);
         let db = CardDb::new(&tmp);
 

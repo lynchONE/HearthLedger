@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
 };
 
-const DASHBOARD_CLASS: &str = "BattleToolsModernWebView2DashboardClass";
+const DASHBOARD_CLASS: &str = "HearthLedgerModernWebView2DashboardClass";
 
 struct DashInner {
     hwnd: HWND,
@@ -93,7 +93,7 @@ impl DashboardManager {
                 return;
             };
             let cls = to_wide_null(DASHBOARD_CLASS);
-            let title = to_wide_null("BattleTools · 炉石传说全模式记牌器与 AI 参谋");
+            let title = to_wide_null("HearthLedger · 炉石传说全模式记牌器与 AI 参谋");
             let ud = Box::into_raw(Box::new(DashUserData {
                 inner: Rc::clone(&self.inner),
             }));

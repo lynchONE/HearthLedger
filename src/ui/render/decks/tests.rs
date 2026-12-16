@@ -281,7 +281,7 @@ fn tracker_images() {
 #[ignore = "指定本机包含完整换牌过程的 Power.log"]
 fn opening_replay() {
     use std::io::BufRead;
-    let path = std::env::var("BT_REPLAY_POWER").unwrap();
+    let path = std::env::var("HEARTHLEDGER_REPLAY_POWER").unwrap();
     let db = CardDb::new(Path::new("target/release/data"));
     let mut parser = crate::parser::power::PowerParser::new();
     let mut tr = GameTracker::new(vec![]);

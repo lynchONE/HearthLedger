@@ -53,7 +53,7 @@ pub struct AiAdvice {
 impl Default for AiAdvice {
     fn default() -> Self {
         Self {
-            headline: "BattleTools AI 参谋已就绪".to_string(),
+            headline: "HearthLedger AI 参谋已就绪".to_string(),
             level: AdviceLevel::Info,
             summary: "等待炉石对局或可在控制面板切换三大模式演示体验".to_string(),
             steps: vec![
