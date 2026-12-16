@@ -1,4 +1,5 @@
 pub mod dashboard;
+mod icon;
 pub mod local_api;
 pub mod overlays;
 pub mod render;
@@ -18,12 +19,13 @@ use crate::ui::overlays::{OverlayDataSource, OverlayKind, OverlayWindow};
 use crate::ui::render::{as_pcwstr, to_wide_null, D2dResources};
 use crate::ui::tracker::{compute_overlay_layout, find_hearthstone_window, HearthstoneWindow};
 use crate::ui::tray::{
-    add_tray_icon, register_global_hotkeys, remove_tray_icon, show_tray_menu, unregister_global_hotkeys,
-    CMD_DEMO_ARENA, CMD_DEMO_BG, CMD_DEMO_CONSTRUCTED, CMD_EXIT, CMD_EXIT_DEMO, CMD_HIDE_LEFT,
-    CMD_HIDE_RIGHT, CMD_OPEN_DASHBOARD, CMD_SETUP_LOG_CONFIG, CMD_SYNC_CARDS, CMD_TOGGLE_CLICK_THROUGH,
-    CMD_TOGGLE_DRAFT, CMD_TOGGLE_LEFT, CMD_TOGGLE_MULLIGAN, CMD_TOGGLE_OVERLAYS, CMD_TOGGLE_RIGHT,
-    CMD_TRIGGER_LLM, CMD_TRIGGER_OCR, HK_OPEN_DASHBOARD, HK_TOGGLE_CLICK_THROUGH, HK_TOGGLE_OVERLAYS,
-    HK_TRIGGER_LLM, HK_TRIGGER_OCR, WM_APP_LAYOUT, WM_APP_REFRESH, WM_APP_TRAY,
+    add_tray_icon, register_global_hotkeys, remove_tray_icon, show_tray_menu,
+    unregister_global_hotkeys, CMD_DEMO_ARENA, CMD_DEMO_BG, CMD_DEMO_CONSTRUCTED, CMD_EXIT,
+    CMD_EXIT_DEMO, CMD_HIDE_LEFT, CMD_HIDE_RIGHT, CMD_OPEN_DASHBOARD, CMD_SETUP_LOG_CONFIG,
+    CMD_SYNC_CARDS, CMD_TOGGLE_CLICK_THROUGH, CMD_TOGGLE_DRAFT, CMD_TOGGLE_LEFT,
+    CMD_TOGGLE_MULLIGAN, CMD_TOGGLE_OVERLAYS, CMD_TOGGLE_RIGHT, CMD_TRIGGER_OCR, HK_OPEN_DASHBOARD,
+    HK_TOGGLE_CLICK_THROUGH, HK_TOGGLE_OVERLAYS, HK_TRIGGER_OCR, WM_APP_LAYOUT, WM_APP_REFRESH,
+    WM_APP_TRAY,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -37,11 +39,13 @@ use windows::Win32::System::Com::{
     CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW, PostMessageW,
-    PostQuitMessage, RegisterClassW, TranslateMessage, MSG, WM_COMMAND, WM_HOTKEY, WM_LBUTTONDBLCLK,
-    WM_RBUTTONUP, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
+    PostMessageW, PostQuitMessage, RegisterClassW, TranslateMessage, MSG, WM_COMMAND, WM_HOTKEY,
+    WM_LBUTTONDBLCLK, WM_RBUTTONUP, WNDCLASSW,
 };
 
 const WM_APP_HOVER: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 4;
@@ -54,7 +58,8 @@ fn visible_panels(
     snap: &GameSnapshot,
     hidden: bool,
 ) -> [bool; 3] {
-    let game_visible = hs.is_some_and(|h| !h.is_minimized && (h.is_foreground || cfg.show_in_background));
+    let game_visible =
+        hs.is_some_and(|h| !h.is_minimized && (h.is_foreground || cfg.show_in_background));
     if hidden || !cfg.enabled || (!snap.is_demo && !game_visible) || snap.mode == GameMode::Idle {
         return [false; 3];
     }
@@ -112,12 +117,15 @@ pub struct SharedRuntime {
     hero_history: Mutex<ai::picks::heroes::Personal>,
     sync_heroes: AtomicBool,
     pub sync_picks: AtomicBool,
-    forecast: RwLock<Option<(crate::opponent::forecast::Pool, crate::opponent::forecast::Model)>>,
+    forecast: RwLock<
+        Option<(
+            crate::opponent::forecast::Pool,
+            crate::opponent::forecast::Model,
+        )>,
+    >,
     preview: Mutex<Option<GameSnapshot>>,
     pub snapshot: RwLock<GameSnapshot>,
     pub advice: RwLock<AiAdvice>,
-    pub llm_status: RwLock<String>,
-    pub llm_text: RwLock<String>,
     pub toast: RwLock<String>,
     pub dashboard_log: RwLock<String>,
     pub hs_window: RwLock<Option<HearthstoneWindow>>,
@@ -130,7 +138,7 @@ impl SharedRuntime {
     pub fn new(cfg: AppConfig, card_db: CardDb) -> Arc<Self> {
         let tracker = GameTracker::new(cfg.quests.clone());
         let snap = tracker.snapshot(&card_db);
-        let advice = ai::evaluate_local(&snap, "", "");
+        let advice = ai::card_hints(&snap, &Default::default());
 
         Arc::new(Self {
             pick_stats: RwLock::new(Default::default()),
@@ -148,8 +156,6 @@ impl SharedRuntime {
             preview: Mutex::new(None),
             snapshot: RwLock::new(snap),
             advice: RwLock::new(advice),
-            llm_status: RwLock::new("未触发".to_string()),
-            llm_text: RwLock::new(String::new()),
             toast: RwLock::new(String::new()),
             dashboard_log: RwLock::new(String::new()),
             hs_window: RwLock::new(None),
@@ -175,7 +181,6 @@ impl SharedRuntime {
             tr.snapshot(&self.card_db)
         });
         *self.preview.lock().unwrap() = preview;
-        self.llm_text.write().unwrap().clear();
         self.toast.write().unwrap().clear();
         self.recompute_snapshot_and_advice();
     }
@@ -203,20 +208,25 @@ impl SharedRuntime {
             let cfg = self.config.read().unwrap();
             snap.mode_detail = "竞技场 · 选择英雄".into();
             if cfg.overlay.show_draft_scores {
-                snap.arena_draft.hero_rows = self
-                    .hero_stats
-                    .read()
-                    .unwrap()
-                    .rows(cfg.overlay.underground_stats, &snap.arena_draft.hero_options);
-                self.hero_history
-                    .lock()
-                    .unwrap()
-                    .apply(cfg.overlay.underground_stats, &mut snap.arena_draft.hero_rows);
+                snap.arena_draft.hero_rows = self.hero_stats.read().unwrap().rows(
+                    cfg.overlay.underground_stats,
+                    &snap.arena_draft.hero_options,
+                );
+                self.hero_history.lock().unwrap().apply(
+                    cfg.overlay.underground_stats,
+                    &mut snap.arena_draft.hero_rows,
+                );
             }
         }
         if self.config.read().unwrap().overlay.opponent_forecast {
             if let Some(key) = crate::opponent::forecast::Pool::for_game(&snap) {
-                if let Some((_, model)) = self.forecast.read().unwrap().as_ref().filter(|(k, _)| k == &key) {
+                if let Some((_, model)) = self
+                    .forecast
+                    .read()
+                    .unwrap()
+                    .as_ref()
+                    .filter(|(k, _)| k == &key)
+                {
                     snap.opponent.forecast = model.predict(&snap.opponent.originals, &self.card_db);
                 } else {
                     snap.opponent.forecast.title = "套牌推测".into();
@@ -224,9 +234,7 @@ impl SharedRuntime {
                 }
             }
         }
-        let ls = self.llm_status.read().unwrap().clone();
-        let lt = self.llm_text.read().unwrap().clone();
-        let adv = ai::evaluate_with_stats(&snap, &ls, &lt, &self.pick_stats.read().unwrap());
+        let adv = ai::card_hints(&snap, &self.pick_stats.read().unwrap());
 
         {
             let mut current = self.snapshot.write().unwrap();
@@ -245,33 +253,6 @@ impl SharedRuntime {
         *self.toast.write().unwrap() = toast.into();
         *self.dashboard_log.write().unwrap() = detail.into();
         self.notify_ui(WM_APP_REFRESH);
-    }
-
-    pub fn trigger_llm_async(self: &Arc<Self>) {
-        let rt = Arc::clone(self);
-        *rt.llm_status.write().unwrap() = "大模型分析中...".to_string();
-        rt.push_feedback(
-            "正在调用大模型深度分析当前局面...",
-            "正在向配置的大模型发送精简战术局面，请稍候...",
-        );
-
-        thread::spawn(move || {
-            let cfg = rt.config.read().unwrap().llm.clone();
-            let (snap, adv) = rt.snapshot_with_advice();
-            match ai::llm::request_llm_advice(&cfg, &snap, &adv) {
-                Ok(reply) => {
-                    *rt.llm_status.write().unwrap() = "分析完成".to_string();
-                    *rt.llm_text.write().unwrap() = reply.clone();
-                    rt.recompute_snapshot_and_advice();
-                    rt.push_feedback("大模型深度分析完成", format!("【大模型深度参谋结果】\n{}", reply));
-                }
-                Err(err) => {
-                    *rt.llm_status.write().unwrap() = "调用失败".to_string();
-                    rt.recompute_snapshot_and_advice();
-                    rt.push_feedback("大模型调用失败", format!("大模型深度分析失败：\n{}", err));
-                }
-            }
-        });
     }
 
     fn can_scan(&self) -> bool {
@@ -307,24 +288,35 @@ impl SharedRuntime {
                 return Some(count);
             }
             tr.arena_draft.hero_options = options;
-            tr.arena_draft.ocr_note = if manual { "手动识别英雄" } else { AUTO_DRAFT }.into();
+            tr.arena_draft.ocr_note = if manual {
+                "手动识别英雄"
+            } else {
+                AUTO_DRAFT
+            }
+            .into();
         }
         self.recompute_snapshot_and_advice();
         Some(count)
     }
 
     // OCR 在独立线程运行，识别期间不占用日志锁。每次提交前复核炉石窗口与本轮选择。
-    fn poll_draft(&self, misses: &mut u8, find_hearthstone_window: impl Fn() -> Option<HearthstoneWindow>) {
+    fn poll_draft(
+        &self,
+        misses: &mut u8,
+        find_hearthstone_window: impl Fn() -> Option<HearthstoneWindow>,
+    ) {
         let recommend = self.can_scan();
         let mut draft = {
             let s = self.snapshot.read().unwrap();
-            if s.is_demo || s.mode != GameMode::ArenaDraft || s.arena_draft.draft_mode != "DRAFTING" {
+            if s.is_demo || s.mode != GameMode::ArenaDraft || s.arena_draft.draft_mode != "DRAFTING"
+            {
                 return;
             }
             s.arena_draft.clone()
         };
         if draft.hero_class.is_empty() {
-            if recommend && draft.choosing_hero() && draft.hero_options.iter().any(String::is_empty) {
+            if recommend && draft.choosing_hero() && draft.hero_options.iter().any(String::is_empty)
+            {
                 self.scan_heroes(&draft, false, find_hearthstone_window);
             }
             return;
@@ -339,14 +331,17 @@ impl SharedRuntime {
         if !recommend && !verify && draft.choice_frame.is_none() {
             return;
         }
-        let Some(hs) = find_hearthstone_window().filter(|h| h.is_foreground && !h.is_minimized) else {
+        let Some(hs) = find_hearthstone_window().filter(|h| h.is_foreground && !h.is_minimized)
+        else {
             return;
         };
         let client = hs.client;
         let frame = ocr::draft_frame(client);
         if let Some(active) = &draft.choice_frame {
             if !verify
-                && frame.as_ref().is_some_and(|now| active.covered_by_tooltip(now))
+                && frame
+                    .as_ref()
+                    .is_some_and(|now| active.covered_by_tooltip(now))
                 && (draft.current_choices.len() == 3
                     || draft.pending_slots.as_ref().is_some_and(|slots| {
                         slots
@@ -401,7 +396,11 @@ impl SharedRuntime {
                 {
                     return;
                 }
-                logwatch::cache_verified_draft(&self.config.read().unwrap().data_dir, &draft, &cards);
+                logwatch::cache_verified_draft(
+                    &self.config.read().unwrap().data_dir,
+                    &draft,
+                    &cards,
+                );
                 tr.arena_draft.picked_cards = cards;
                 tr.arena_draft.team_clicks.clear();
                 tr.arena_draft.recompute_curve();
@@ -426,7 +425,8 @@ impl SharedRuntime {
         } else {
             *misses = 0;
             let changed_stage = team != draft.team_preview;
-            if !draft.current_choices.is_empty() && (!changed_stage || draft.ocr_note != AUTO_DRAFT) {
+            if !draft.current_choices.is_empty() && (!changed_stage || draft.ocr_note != AUTO_DRAFT)
+            {
                 return;
             }
             let (mut slots, _) = match ocr::scan_draft(
@@ -454,10 +454,11 @@ impl SharedRuntime {
                 }
             }
             if !changed_stage
-                && draft
-                    .pending_slots
-                    .as_ref()
-                    .is_some_and(|prev| prev.iter().zip(&slots).all(|(a, b)| a.is_some() == b.is_some()))
+                && draft.pending_slots.as_ref().is_some_and(|prev| {
+                    prev.iter()
+                        .zip(&slots)
+                        .all(|(a, b)| a.is_some() == b.is_some())
+                })
             {
                 return;
             }
@@ -473,7 +474,12 @@ impl SharedRuntime {
                 return;
             }
             if slots.iter().all(Option::is_some) {
-                (slots.into_iter().flatten().collect(), None, corrected, AUTO_DRAFT)
+                (
+                    slots.into_iter().flatten().collect(),
+                    None,
+                    corrected,
+                    AUTO_DRAFT,
+                )
             } else {
                 (Vec::new(), Some(slots), corrected, AUTO_DRAFT)
             }
@@ -578,7 +584,10 @@ impl SharedRuntime {
                         let mut tr = rt.tracker.lock().unwrap();
                         if !same_pick(&draft, &tr.arena_draft) || tr.mode != GameMode::ArenaDraft {
                             drop(tr);
-                            rt.push_feedback("已跳过过期结果", "竞技场状态已变化，请确认当前选牌。");
+                            rt.push_feedback(
+                                "已跳过过期结果",
+                                "竞技场状态已变化，请确认当前选牌。",
+                            );
                             CoUninitialize();
                             return;
                         }
@@ -587,17 +596,15 @@ impl SharedRuntime {
                         tr.arena_draft.choice_frame = Some(frame);
                         tr.arena_draft.picked_frame = None;
                     }
-                    if !res.vision_comment.is_empty() {
-                        *rt.llm_text.write().unwrap() = res.vision_comment.clone();
-                    }
                     rt.recompute_snapshot_and_advice();
                     rt.push_feedback(
                         format!("OCR 识卡成功：{}", names.join(" / ")),
                         format!(
-                            "{}\n匹配卡牌：{}\n原始 OCR 文本：{:?}",
+                            "{}\n匹配卡牌：{}\n原始 OCR 文本：{:?}\n{}",
                             res.summary_note,
                             names.join(" | "),
-                            res.raw_texts
+                            res.raw_texts,
+                            res.vision_comment
                         ),
                     );
                 }
@@ -618,7 +625,10 @@ impl SharedRuntime {
 
         let configured = rt.config.read().unwrap().hearthstone_install_dir.clone();
         let Some(dir) = crate::carddb::official::directory(&configured) else {
-            rt.push_feedback("请先启动炉石或填写安装目录", "需要读取客户端的本地卡牌数据表。");
+            rt.push_feedback(
+                "请先启动炉石或填写安装目录",
+                "需要读取客户端的本地卡牌数据表。",
+            );
             return;
         };
         thread::spawn(move || match rt.card_db.sync_official(&dir) {
@@ -688,7 +698,8 @@ impl UiController {
                 if let Some((eid, cid)) = hand_key(id) {
                     if let Some(view) = ds.hovered.as_ref() {
                         if !snap.my_hand.iter().any(|c| c.id == eid && c.card_id == cid)
-                            || self.runtime.card_db.impact(&snap, eid).as_ref() != view.impact.as_deref()
+                            || self.runtime.card_db.impact(&snap, eid).as_ref()
+                                != view.impact.as_deref()
                         {
                             ds.hovered = None;
                             self.card_preview.set_visible(false);
@@ -768,19 +779,24 @@ impl UiController {
             GameMode::Constructed | GameMode::ArenaMatch | GameMode::ArenaDraft
         ) {
             for (rect, content) in [(&mut layout.left, left_h), (&mut layout.right, right_h)] {
-                rect.bottom = rect.bottom.min(rect.top + (content * layout.scale).ceil() as i32);
+                rect.bottom = rect
+                    .bottom
+                    .min(rect.top + (content * layout.scale).ceil() as i32);
             }
         }
         self.badges_overlay.set_opacity(cfg.overlay.opacity);
-        self.badges_overlay
-            .set_click_through(opening > 0 || slots > 0 || choosing_hero || cfg.overlay.click_through);
+        self.badges_overlay.set_click_through(
+            opening > 0 || slots > 0 || choosing_hero || cfg.overlay.click_through,
+        );
         for ov in [&mut self.left_overlay, &mut self.right_overlay] {
             ov.set_opacity(cfg.overlay.opacity);
             ov.set_click_through(cfg.overlay.click_through);
         }
 
-        self.left_overlay.set_bounds(layout.left, layout.scale, left);
-        self.right_overlay.set_bounds(layout.right, layout.scale, right);
+        self.left_overlay
+            .set_bounds(layout.left, layout.scale, left);
+        self.right_overlay
+            .set_bounds(layout.right, layout.scale, right);
         self.badges_overlay
             .set_bounds(layout.badges, badges_scale, badges);
         self.follow_game();
@@ -823,25 +839,34 @@ impl UiController {
                 .is_some_and(|v| v.can_scroll())
             && overlays::shift_pressed()
             && self.hover_target.as_ref().is_some_and(|(id, row, _)| {
-                [&self.badges_overlay, &self.right_overlay, &self.left_overlay]
-                    .into_iter()
-                    .any(|ov| {
-                        ov.hovered_card((row.left + row.right) / 2, (row.top + row.bottom) / 2)
-                            .is_some_and(|(cur, r)| cur == id && r == *row)
-                    })
+                [
+                    &self.badges_overlay,
+                    &self.right_overlay,
+                    &self.left_overlay,
+                ]
+                .into_iter()
+                .any(|ov| {
+                    ov.hovered_card((row.left + row.right) / 2, (row.top + row.bottom) / 2)
+                        .is_some_and(|(cur, r)| cur == id && r == *row)
+                })
             });
         self.card_preview.set_click_through(!locked);
         if locked {
             return;
         }
-        let hit =
-            if enabled && unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.is_ok() {
-                [&self.badges_overlay, &self.right_overlay, &self.left_overlay]
-                    .into_iter()
-                    .find_map(|ov| ov.hovered_card(p.x, p.y))
-            } else {
-                None
-            };
+        let hit = if enabled
+            && unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.is_ok()
+        {
+            [
+                &self.badges_overlay,
+                &self.right_overlay,
+                &self.left_overlay,
+            ]
+            .into_iter()
+            .find_map(|ov| ov.hovered_card(p.x, p.y))
+        } else {
+            None
+        };
         let Some((id, row)) = hit else {
             if self.hover_target.take().is_some() {
                 self.clear_hover();
@@ -885,7 +910,9 @@ impl UiController {
             else {
                 return;
             };
-            let Some(card) = db.get_by_id(cid) else { return };
+            let Some(card) = db.get_by_id(cid) else {
+                return;
+            };
             let mut view = db.card_preview(card, &snap.my_class, snap.mode == GameMode::ArenaMatch);
             let detail = if p.label == "库底" {
                 "已知在牌库底部，列表不表示库底牌的先后顺序。"
@@ -940,7 +967,8 @@ impl UiController {
                 matches!(snap.mode, GameMode::ArenaDraft | GameMode::ArenaMatch),
             )
         };
-        if snap.mode == GameMode::ArenaDraft && self.badges_overlay.hovered_card(p.x, p.y).is_some() {
+        if snap.mode == GameMode::ArenaDraft && self.badges_overlay.hovered_card(p.x, p.y).is_some()
+        {
             if let Some(score) = self
                 .runtime
                 .advice
@@ -1077,9 +1105,8 @@ impl UiController {
             CMD_TOGGLE_OVERLAYS => self.toggle_overlays(),
             CMD_TOGGLE_CLICK_THROUGH => self.toggle_click_through(),
             CMD_TRIGGER_OCR => self.runtime.trigger_arena_ocr_async(),
-            CMD_TRIGGER_LLM => self.runtime.trigger_llm_async(),
-            CMD_TOGGLE_LEFT | CMD_TOGGLE_RIGHT | CMD_TOGGLE_DRAFT | CMD_HIDE_LEFT | CMD_HIDE_RIGHT
-            | CMD_TOGGLE_MULLIGAN => self.change_panel(cmd),
+            CMD_TOGGLE_LEFT | CMD_TOGGLE_RIGHT | CMD_TOGGLE_DRAFT | CMD_HIDE_LEFT
+            | CMD_HIDE_RIGHT | CMD_TOGGLE_MULLIGAN => self.change_panel(cmd),
             CMD_DEMO_CONSTRUCTED => self.runtime.set_preview(Some("constructed")),
             CMD_DEMO_ARENA => self.runtime.set_preview(Some("arena_draft")),
             CMD_DEMO_BG => self.runtime.set_preview(Some("battlegrounds")),
@@ -1104,7 +1131,14 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
         // 重复启动只唤回已有面板，避免多套悬浮窗叠放、快捷键被旧实例占用。
         let cls = to_wide_null(HOST_CLASS_NAME);
         if let Ok(host) = FindWindowW(as_pcwstr(&cls), PCWSTR::null()) {
-            if PostMessageW(host, WM_COMMAND, WPARAM(CMD_OPEN_DASHBOARD as usize), LPARAM(0)).is_ok() {
+            if PostMessageW(
+                host,
+                WM_COMMAND,
+                WPARAM(CMD_OPEN_DASHBOARD as usize),
+                LPARAM(0),
+            )
+            .is_ok()
+            {
                 return Ok(());
             }
         }
@@ -1227,12 +1261,13 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
     let bg_handle = thread::spawn(move || {
         let mut watcher = LogWatcher::new();
         let mut last_hs: Option<HearthstoneWindow> = None;
-        let mut last_auto_turn_key: (i32, bool) = (0, false);
         while !bg_rt.stop_flag.load(Ordering::Relaxed) {
             let cfg_snap = bg_rt.config.read().unwrap().clone();
             let hs_now = find_hearthstone_window();
             if last_hs.is_none() && hs_now.is_some() {
-                if let Some(dir) = crate::carddb::official::directory(&cfg_snap.hearthstone_install_dir) {
+                if let Some(dir) =
+                    crate::carddb::official::directory(&cfg_snap.hearthstone_install_dir)
+                {
                     bg_rt.card_db.load_installed_if_empty(&dir);
                     if bg_rt.card_db.needs_sync(&dir) {
                         bg_rt.trigger_sync_cards_async();
@@ -1256,7 +1291,8 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
                         let mut history = bg_rt.hero_history.lock().unwrap();
                         if history.record(cfg_snap.overlay.underground_stats, &options, &class) {
                             if let Err(e) = history.save(std::path::Path::new(&cfg_snap.data_dir)) {
-                                *bg_rt.dashboard_log.write().unwrap() = format!("个人英雄选取率保存失败 {e}");
+                                *bg_rt.dashboard_log.write().unwrap() =
+                                    format!("个人英雄选取率保存失败 {e}");
                             }
                         }
                     }
@@ -1265,7 +1301,6 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
             } else if last_hs.is_some() {
                 watcher = LogWatcher::new();
                 bg_rt.tracker.lock().unwrap().leave_game();
-                last_auto_turn_key = (0, false);
                 true
             } else {
                 false
@@ -1276,21 +1311,9 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
                 bg_rt.notify_ui(WM_APP_LAYOUT);
             }
             if log_changed {
-                if bg_rt.preview.lock().unwrap().take().is_some() {
-                    bg_rt.llm_text.write().unwrap().clear();
-                }
+                bg_rt.preview.lock().unwrap().take();
                 bg_rt.toast.write().unwrap().clear();
                 bg_rt.recompute_snapshot_and_advice();
-                if cfg_snap.llm.enabled && cfg_snap.llm.auto_analyze_turn {
-                    let (turn, is_my_turn, is_demo) = {
-                        let snap = bg_rt.snapshot.read().unwrap();
-                        (snap.turn, snap.is_my_turn, snap.is_demo)
-                    };
-                    if !is_demo && is_my_turn && (turn, is_my_turn) != last_auto_turn_key {
-                        last_auto_turn_key = (turn, is_my_turn);
-                        bg_rt.trigger_llm_async();
-                    }
-                }
             }
 
             for _ in 0..3 {
@@ -1321,9 +1344,12 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
                     let cfg = model_rt.config.read().unwrap().clone();
                     logwatch::learn_arena_teams(&cfg, &model_rt.card_db);
                 }
-                let model = key
-                    .as_ref()
-                    .map(|k| (k.clone(), k.load(std::path::Path::new(&dir), &model_rt.card_db)));
+                let model = key.as_ref().map(|k| {
+                    (
+                        k.clone(),
+                        k.load(std::path::Path::new(&dir), &model_rt.card_db),
+                    )
+                });
                 *model_rt.forecast.write().unwrap() = model;
                 last = key;
                 next = std::time::Instant::now() + Duration::from_secs(1800);
@@ -1348,7 +1374,8 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
             };
             let force = hero_rt.sync_heroes.swap(false, Ordering::Relaxed);
             if force || (enabled && (last != Some(mode) || std::time::Instant::now() >= next)) {
-                let stats = ai::picks::heroes::HeroStats::fetch(std::path::Path::new(&dir), mode, force);
+                let stats =
+                    ai::picks::heroes::HeroStats::fetch(std::path::Path::new(&dir), mode, force);
                 if hero_rt.config.read().unwrap().overlay.underground_stats == mode {
                     *hero_rt.hero_stats.write().unwrap() = stats;
                     hero_rt.recompute_snapshot_and_advice();
@@ -1368,7 +1395,13 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
                 let cfg = picks_rt.config.read().unwrap();
                 (cfg.data_dir.clone(), cfg.overlay.underground_stats)
             };
-            let hero = picks_rt.snapshot.read().unwrap().arena_draft.hero_class.clone();
+            let hero = picks_rt
+                .snapshot
+                .read()
+                .unwrap()
+                .arena_draft
+                .hero_class
+                .clone();
             let key = (mode, hero);
             let force = picks_rt.sync_picks.swap(false, Ordering::Relaxed);
             if last.as_ref() != Some(&key) || force || std::time::Instant::now() >= next {
@@ -1423,10 +1456,12 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
 
 fn register_host_class() -> Result<(), String> {
     unsafe {
-        let hinst = GetModuleHandleW(PCWSTR::null()).map_err(|e| format!("获取模块句柄失败: {}", e))?;
+        let hinst =
+            GetModuleHandleW(PCWSTR::null()).map_err(|e| format!("获取模块句柄失败: {}", e))?;
         let cls = to_wide_null(HOST_CLASS_NAME);
         let wc = WNDCLASSW {
             lpfnWndProc: Some(host_wnd_proc),
+            hIcon: icon::load(false)?,
             hInstance: hinst.into(),
             lpszClassName: as_pcwstr(&cls),
             ..Default::default()
@@ -1438,7 +1473,8 @@ fn register_host_class() -> Result<(), String> {
 
 fn create_host_window(controller: *mut UiController) -> Result<HWND, String> {
     unsafe {
-        let hinst = GetModuleHandleW(PCWSTR::null()).map_err(|e| format!("获取模块句柄失败: {}", e))?;
+        let hinst =
+            GetModuleHandleW(PCWSTR::null()).map_err(|e| format!("获取模块句柄失败: {}", e))?;
         let cls = to_wide_null(HOST_CLASS_NAME);
         let title = to_wide_null("HearthLedgerHost");
         let ud = Box::into_raw(Box::new(HostUserData { ptr: controller }));
@@ -1460,9 +1496,15 @@ fn create_host_window(controller: *mut UiController) -> Result<HWND, String> {
     }
 }
 
-unsafe extern "system" fn host_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn host_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, CREATESTRUCTW, GWLP_USERDATA, WM_NCCREATE, WM_NCDESTROY,
+        GetWindowLongPtrW, SetWindowLongPtrW, CREATESTRUCTW, GWLP_USERDATA, WM_NCCREATE,
+        WM_NCDESTROY,
     };
 
     if msg == WM_NCCREATE {
@@ -1525,7 +1567,6 @@ unsafe extern "system" fn host_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             match wparam.0 as i32 {
                 HK_TOGGLE_OVERLAYS => ctrl.toggle_overlays(),
                 HK_TOGGLE_CLICK_THROUGH => ctrl.toggle_click_through(),
-                HK_TRIGGER_LLM => ctrl.runtime.trigger_llm_async(),
                 HK_TRIGGER_OCR => ctrl.runtime.trigger_arena_ocr_async(),
                 HK_OPEN_DASHBOARD => ctrl.dashboard.open(),
                 _ => {}
@@ -1558,13 +1599,16 @@ mod tests {
             CardDb::new(std::path::Path::new("target/test-fixtures")),
         );
         let log = |s| parse_arena_log_line(s, &mut rt.tracker.lock().unwrap(), &rt.card_db);
-        assert!(log("DraftManager.OnBegin - Got new draft deck with ID: 123"));
+        assert!(log(
+            "DraftManager.OnBegin - Got new draft deck with ID: 123"
+        ));
         assert!(log("SetDraftMode - DRAFTING"));
         rt.recompute_snapshot_and_advice();
         let start = rt.snapshot.read().unwrap().arena_draft.clone();
         assert!(start.choosing_hero());
         assert_eq!(start.hero_rows.len(), 11);
-        rt.tracker.lock().unwrap().arena_draft.hero_options = ["MAGE", "HUNTER", "DRUID"].map(String::from);
+        rt.tracker.lock().unwrap().arena_draft.hero_options =
+            ["MAGE", "HUNTER", "DRUID"].map(String::from);
         rt.recompute_snapshot_and_advice();
         let (s, adv) = rt.snapshot_with_advice();
         assert_eq!(adv.steps.len(), 3);
@@ -1635,9 +1679,13 @@ mod tests {
         tr.arena_draft.pending_slots = Some([Some(card.clone()), None, db.get_by_id("CS2_024")]);
         tr.arena_draft.ocr_note = AUTO_DRAFT.into();
         let snap = tr.snapshot(&db);
-        let advice = ai::evaluate_local(&snap, "", "");
+        let advice = ai::card_hints(&snap, &Default::default());
         assert_eq!(
-            advice.arena_picks.iter().map(|p| p.slot).collect::<Vec<_>>(),
+            advice
+                .arena_picks
+                .iter()
+                .map(|p| p.slot)
+                .collect::<Vec<_>>(),
             [0, 2]
         );
         assert!(advice.arena_picks.iter().all(|p| !p.recommended));
@@ -1670,7 +1718,8 @@ mod tests {
             CardDb::new(std::path::Path::new(dir)),
         );
         if std::env::var_os("HEARTHLEDGER_TEST_FEED").is_some() {
-            *rt.pick_stats.write().unwrap() = ai::picks::PickStats::fetch(dir, false, "WARRIOR", false);
+            *rt.pick_stats.write().unwrap() =
+                ai::picks::PickStats::fetch(dir, false, "WARRIOR", false);
         }
         let window = |client| {
             Some(HearthstoneWindow {
@@ -1702,7 +1751,12 @@ mod tests {
             tr.set_arena_choices("WARRIOR", vec![card.clone(); 3], AUTO_DRAFT.into());
             tr.arena_draft.choice_frame = Some(frame.clone());
             tr.pick_arena_card(card.clone());
-            assert!(tr.arena_draft.picked_frame.as_ref().unwrap().matches(&frame));
+            assert!(tr
+                .arena_draft
+                .picked_frame
+                .as_ref()
+                .unwrap()
+                .matches(&frame));
         }
         rt.recompute_snapshot_and_advice();
         let mut misses = 0;
@@ -1724,7 +1778,13 @@ mod tests {
             rt.recompute_snapshot_and_advice();
             rt.poll_draft(&mut misses, || window(next));
             assert!(rt.advice.read().unwrap().arena_picks.is_empty());
-            assert!(rt.snapshot.read().unwrap().arena_draft.pending_slots.is_none());
+            assert!(rt
+                .snapshot
+                .read()
+                .unwrap()
+                .arena_draft
+                .pending_slots
+                .is_none());
         }
         rt.poll_draft(&mut misses, || window(next));
         let (_, adv) = rt.snapshot_with_advice();
@@ -1768,11 +1828,20 @@ mod tests {
         let mut snap = GameSnapshot::default();
         assert_eq!(visible_panels(&ov, Some(hs), &snap, false), [false; 3]);
         snap.mode = GameMode::ArenaDraft;
-        assert_eq!(visible_panels(&ov, Some(hs), &snap, false), [false, true, false]);
+        assert_eq!(
+            visible_panels(&ov, Some(hs), &snap, false),
+            [false, true, false]
+        );
         snap.arena_draft.current_choices.push(Default::default());
-        assert_eq!(visible_panels(&ov, Some(hs), &snap, false), [false, true, true]);
+        assert_eq!(
+            visible_panels(&ov, Some(hs), &snap, false),
+            [false, true, true]
+        );
         snap.mode = GameMode::ArenaMatch;
-        assert_eq!(visible_panels(&ov, Some(hs), &snap, false), [true, true, false]);
+        assert_eq!(
+            visible_panels(&ov, Some(hs), &snap, false),
+            [true, true, false]
+        );
         snap.is_mulligan = true;
         snap.my_hand = (1..=3)
             .map(|i| crate::gamestate::Entity {
@@ -1787,9 +1856,15 @@ mod tests {
         snap.is_mulligan = false;
         assert_eq!(visible_panels(&ov, Some(hs), &snap, true), [false; 3]);
         ov.show_right = false;
-        assert_eq!(visible_panels(&ov, Some(hs), &snap, false), [true, false, false]);
+        assert_eq!(
+            visible_panels(&ov, Some(hs), &snap, false),
+            [true, false, false]
+        );
         hs.is_foreground = false;
-        assert_eq!(visible_panels(&ov, Some(hs), &snap, false), [true, false, false]);
+        assert_eq!(
+            visible_panels(&ov, Some(hs), &snap, false),
+            [true, false, false]
+        );
         ov.show_in_background = false;
         assert_eq!(visible_panels(&ov, Some(hs), &snap, false), [false; 3]);
         ov.show_in_background = true;
@@ -1797,6 +1872,9 @@ mod tests {
         hs.is_minimized = true;
         assert_eq!(visible_panels(&ov, Some(hs), &snap, false), [false; 3]);
         snap.is_demo = true;
-        assert_eq!(visible_panels(&ov, None, &snap, false), [true, false, false]);
+        assert_eq!(
+            visible_panels(&ov, None, &snap, false),
+            [true, false, false]
+        );
     }
 }

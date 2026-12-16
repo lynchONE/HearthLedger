@@ -7,9 +7,8 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, SetForegroundWindow,
-    TrackPopupMenu, IDI_APPLICATION, MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    WM_APP,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, SetForegroundWindow, TrackPopupMenu,
+    MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP,
 };
 
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
@@ -19,7 +18,6 @@ pub const WM_APP_LAYOUT: u32 = WM_APP + 3;
 // 全局快捷键 ID
 pub const HK_TOGGLE_OVERLAYS: i32 = 1001; // Ctrl+Shift+H
 pub const HK_TOGGLE_CLICK_THROUGH: i32 = 1002; // Ctrl+Shift+T
-pub const HK_TRIGGER_LLM: i32 = 1003; // Ctrl+Shift+A
 pub const HK_TRIGGER_OCR: i32 = 1004; // Ctrl+Shift+S
 pub const HK_OPEN_DASHBOARD: i32 = 1005; // Ctrl+Shift+D
 
@@ -28,7 +26,6 @@ pub const CMD_OPEN_DASHBOARD: u32 = 2001;
 pub const CMD_TOGGLE_OVERLAYS: u32 = 2002;
 pub const CMD_TOGGLE_CLICK_THROUGH: u32 = 2003;
 pub const CMD_TRIGGER_OCR: u32 = 2004;
-pub const CMD_TRIGGER_LLM: u32 = 2005;
 pub const CMD_TOGGLE_LEFT: u32 = 2006;
 pub const CMD_TOGGLE_RIGHT: u32 = 2007;
 pub const CMD_TOGGLE_DRAFT: u32 = 2008;
@@ -46,8 +43,7 @@ pub const CMD_EXIT: u32 = 2099;
 /// 注册 Windows 系统托盘图标
 pub fn add_tray_icon(hwnd: HWND) -> Result<(), String> {
     unsafe {
-        let icon = LoadIconW(None, IDI_APPLICATION)
-            .map_err(|e| format!("加载托盘图标失败: {}", e))?;
+        let icon = super::icon::load(true)?;
 
         let mut nid = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -144,14 +140,13 @@ pub fn show_tray_menu(
         );
         add_sep();
         add_item(CMD_TRIGGER_OCR, "竞技场离线 OCR 识卡 (Ctrl+Shift+S)");
-        add_item(CMD_TRIGGER_LLM, "大模型深度分析当前局面 (Ctrl+Shift+A)");
         add_sep();
         if is_demo {
             add_item(CMD_EXIT_DEMO, "退出演示模式，恢复真实对局监听");
         }
-        add_item(CMD_DEMO_CONSTRUCTED, "预览演示：传统/竞技场斩杀");
+        add_item(CMD_DEMO_CONSTRUCTED, "预览演示：实战记牌");
         add_item(CMD_DEMO_ARENA, "预览演示：竞技场 3 选 1 选取率");
-        add_item(CMD_DEMO_BG, "预览演示：酒馆战棋三连与对手快照");
+        add_item(CMD_DEMO_BG, "预览演示：酒馆战棋对手快照");
         add_sep();
         add_item(CMD_SETUP_LOG_CONFIG, "一键配置炉石 log.config");
         add_item(CMD_SYNC_CARDS, "同步最新中文全量卡牌库");
@@ -172,7 +167,6 @@ pub fn register_global_hotkeys(hwnd: HWND) {
     unsafe {
         let _ = RegisterHotKey(hwnd, HK_TOGGLE_OVERLAYS, mods, 'H' as u32);
         let _ = RegisterHotKey(hwnd, HK_TOGGLE_CLICK_THROUGH, mods, 'T' as u32);
-        let _ = RegisterHotKey(hwnd, HK_TRIGGER_LLM, mods, 'A' as u32);
         let _ = RegisterHotKey(hwnd, HK_TRIGGER_OCR, mods, 'S' as u32);
         let _ = RegisterHotKey(hwnd, HK_OPEN_DASHBOARD, mods, 'D' as u32);
     }
@@ -184,7 +178,6 @@ pub fn unregister_global_hotkeys(hwnd: HWND) {
         for id in [
             HK_TOGGLE_OVERLAYS,
             HK_TOGGLE_CLICK_THROUGH,
-            HK_TRIGGER_LLM,
             HK_TRIGGER_OCR,
             HK_OPEN_DASHBOARD,
         ] {

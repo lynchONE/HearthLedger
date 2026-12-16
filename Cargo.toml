@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 description = "HearthLedger — Hearthstone deck tracker for Windows with Arena pick rates and mulligan tips"
 
+[build-dependencies]
+find-msvc-tools = "0.1.18"
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

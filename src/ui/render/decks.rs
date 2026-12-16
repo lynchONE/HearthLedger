@@ -235,7 +235,7 @@ fn header(rt: &ID2D1RenderTarget, res: &D2dResources, s: &GameSnapshot, w: f32, 
     } else if left {
         format!("牌库  {}", s.opp_deck_count)
     } else {
-        format!("第 {} 回合", (s.turn + 1) / 2)
+        format!("第 {} 回合", s.display_turn())
     };
     let subtitle = if draft {
         ""

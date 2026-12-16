@@ -684,7 +684,7 @@ impl LogWatcher {
     }
 }
 
-/// 加载内置三大模式仿真演示数据（无需启动炉石，立即可预览记牌器与 AI 参谋全部效果）
+/// 加载内置三大模式仿真演示数据（无需启动炉石，立即可预览记牌器效果）
 pub fn load_demo_scenario(scenario: &str, tracker: &mut GameTracker, db: &CardDb) {
     match scenario {
         "arena_draft" => {
@@ -706,7 +706,7 @@ pub fn load_demo_scenario(scenario: &str, tracker: &mut GameTracker, db: &CardDb
             tracker.set_arena_choices(
                 "MAGE",
                 choices,
-                "演示模式 · 第 14 抓（当前卡组偏缺 2 费曲线与前期解场，AI 将动态加权推荐）".to_string(),
+                "演示模式 · 第 14 抓（查看选取率与费用曲线）".to_string(),
             );
             tracker.log_status = "演示模式：竞技场 3 选 1 选牌工作台".to_string();
         }
@@ -756,7 +756,7 @@ pub fn load_demo_scenario(scenario: &str, tracker: &mut GameTracker, db: &CardDb
                 "D 10:10:00.000 GameState.DebugPrintPower() -     tag=ZONE_POSITION value=3",
                 "D 10:10:00.000 GameState.DebugPrintPower() -     tag=ATK value=10",
                 "D 10:10:00.000 GameState.DebugPrintPower() -     tag=HEALTH value=10",
-                // 酒馆商店里刷出第三张偏折机器人（触发三连提醒！）+ 铜须
+                // 酒馆商店里刷出第三张偏折机器人+ 铜须
                 "D 10:10:00.000 GameState.DebugPrintPower() - FULL_ENTITY - Updating [entityName=偏折机器人 id=201 zone=PLAY zonePos=1 cardId=BGS_032 player=2] CardID=BGS_032",
                 "D 10:10:00.000 GameState.DebugPrintPower() -     tag=CONTROLLER value=2",
                 "D 10:10:00.000 GameState.DebugPrintPower() -     tag=ZONE value=PLAY",
@@ -828,10 +828,10 @@ pub fn load_demo_scenario(scenario: &str, tracker: &mut GameTracker, db: &CardDb
                 },
             );
             tracker.bg_current_opponent_name = "雷诺·杰克逊".to_string();
-            tracker.log_status = "演示模式：酒馆战棋第 8 回合（4 本机械圣盾三连抉择）".to_string();
+            tracker.log_status = "演示模式：酒馆战棋第 8 回合（4 本机械阵容）".to_string();
         }
         _ => {
-            // 默认：传统/竞技场实战精确斩杀演示
+            // 默认：传统/竞技场实战记牌演示
             tracker.is_demo = true;
             tracker.reset_match();
             let demo_code = deckstring::encode_deckstring(
@@ -948,7 +948,7 @@ pub fn load_demo_scenario(scenario: &str, tracker: &mut GameTracker, db: &CardDb
                 parser.parse_line(l, tracker, db);
             }
             tracker.log_status =
-                "演示模式：竞技场/传统实战第 7 回合（已触发精确过墙斩杀检测 + 奥秘提示）".to_string();
+                "演示模式：竞技场/传统实战记牌与奥秘记录".to_string();
         }
     }
 }

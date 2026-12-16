@@ -3,7 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>HearthLedger · 炉石传说全模式记牌器与 AI 参谋</title>
+<title>HearthLedger · 炉石传说记牌助手</title>
+<link rel="icon" type="image/svg+xml" href="/hearthledger.svg">
 <style>
   :root {
     --bg: #130e12;
@@ -300,6 +301,11 @@
   .form-row:last-child { border-bottom: none; }
   .form-label { font-weight: 600; color: #fff4df; }
   .form-hint { font-size: 12px; color: var(--text-dim); margin-top: 2px; }
+  .model-field { min-width:0 }
+  .model-field .form-label { display:flex; align-items:center; justify-content:space-between; margin-bottom:6px }
+  .model-field input,.model-field select { width:100%; min-width:0 }
+  .model-field button { background:none; border:0; padding:0; font-size:12px; color:var(--gold) }
+  .model-field button:hover { text-decoration:underline }
   .range-wrap { display: flex; align-items: center; gap: 12px; min-width: 240px; }
   .range-wrap input[type=range] { flex: 1; padding: 0; accent-color: var(--gold); }
   .range-val { min-width: 54px; text-align: right; font-weight: 700; color: var(--gold); }
@@ -369,7 +375,7 @@
   }
   .provider-card.active { border-color: var(--gold); color: var(--gold); background: rgba(242, 201, 107, 0.14); }
   .brand-title { font: bold 20px Georgia, serif; letter-spacing: .6px; }
-  .brand svg { width: 34px; float: left; margin: 3px 9px 0 -4px; filter: drop-shadow(0 2px 4px #12080a); }
+  .brand img { width: 36px; float: left; margin: 3px 9px 0 -4px; filter: drop-shadow(0 2px 4px #12080a); }
   .sidebar { box-shadow: inset -4px 0 0 #170d1088, inset -5px 0 0 #af81433d; overflow-y: auto; }
   .brand-sub { font-size: 11px }
   .nav-btn.active { box-shadow: inset 3px 0 #e4b45b; background:linear-gradient(90deg,#744025,#49262966) }
@@ -404,7 +410,7 @@
   .tracker-row {display:flex; align-items:center; gap:9px; font-size:13px; background:linear-gradient(90deg,#1a1118,#432c2c); border:1px solid #634331; border-radius:4px; padding-right:10px}
   .tracker-row b {margin-left:auto;color:#f4c36d}
   .tracker-row i {font-style:normal; width:28px;text-align:center;font-weight:700;line-height:26px;background:linear-gradient(#338ee2,#173e88);box-shadow:inset 0 0 0 1px #92d3ff88;border-radius:4px}
-  @media (max-width:1010px) { .sidebar {width:194px;padding:12px 9px} .panel-toggle small,#topSub,.brand svg {display:none} .panel-toggle{padding:10px 6px;gap:4px} .topbar{flex-wrap:wrap} }
+  @media (max-width:1010px) { .sidebar {width:194px;padding:12px 9px} .panel-toggle small,#topSub,.brand img {display:none} .panel-toggle{padding:10px 6px;gap:4px} .topbar{flex-wrap:wrap} }
 </style>
 </head>
 <body>
@@ -412,12 +418,7 @@
   <!-- 左侧导航 -->
   <aside class="sidebar">
     <div class="brand">
-      <svg viewBox="0 0 48 54" aria-hidden="true">
-        <path fill="#814522" stroke="#fbd486" stroke-width="2" d="M24 2 45 14 41 39 24 52 7 39 3 14Z"/>
-        <path fill="#193363" stroke="#e7a64f" stroke-width="2" d="M24 7 40 17 36 36 24 46 12 36 8 17Z"/>
-        <path fill="#38b4ec" d="m24 9 14 9-14 23-14-23Z"/><path fill="#2075c4" d="M24 9v32l14-23Z"/>
-        <path fill="#f2fdff" d="m23 13 2 9 7 3-7 2-2 9-2-9-7-2 7-3Z"/>
-      </svg>
+      <img src="/hearthledger.svg" alt="" width="36" height="36">
       <div class="brand-title">HearthLedger</div>
       <div class="brand-sub">炉石传说 · 记牌助手</div>
       <div class="live-pill">
@@ -431,7 +432,7 @@
       <button class="nav-btn" onclick="switchTab('arena', this)"><span>♜　竞技场选牌</span></button>
       <button class="nav-btn" onclick="switchTab('deck', this)"><span>♠　卡组与任务</span></button>
       <button class="nav-btn" onclick="switchTab('overlay', this)"><span>▣　悬浮窗设置</span></button>
-      <button class="nav-btn" onclick="switchTab('llm', this)"><span>✦　深度参谋</span></button>
+      <button class="nav-btn" onclick="switchTab('llm', this)"><span>✦　视觉识卡</span></button>
     </nav>
 
     <div class="hotkey-box">
@@ -439,7 +440,6 @@
       <div class="hotkey-row"><span>显隐悬浮窗</span><b>Ctrl+Shift+H</b></div>
       <div class="hotkey-row"><span>切换鼠标穿透</span><b>Ctrl+Shift+T</b></div>
       <div class="hotkey-row"><span>竞技场 OCR</span><b>Ctrl+Shift+S</b></div>
-      <div class="hotkey-row"><span>大模型分析</span><b>Ctrl+Shift+A</b></div>
       <div class="hotkey-row"><span>唤出本面板</span><b>Ctrl+Shift+D</b></div>
     </div>
   </aside>
@@ -505,7 +505,6 @@
         <div class="card previews">
           <div class="card-title">
             <span>手动预览 · 仅使用示例数据</span>
-            <button class="btn-emerald" onclick="doAction({action:'run_llm'})">深度分析</button>
           </div>
           <div class="grid-3">
             <div class="demo-card" id="demo-constructed" onclick="doAction({action:'demo', scenario:'constructed'})">
@@ -518,23 +517,13 @@
             </div>
             <div class="demo-card" id="demo-battlegrounds" onclick="doAction({action:'demo', scenario:'battlegrounds'})">
               <h4>酒馆战棋</h4>
-              <p>实时检测商店三连机会、推荐流派与升本节奏，左侧展示历史交战对手阵容与战力对比。</p>
+              <p>查看酒馆等级、三连记录和历史交战对手的阵容。</p>
             </div>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-title">
-            <span>当前 AI 参谋实时结论</span>
-            <span id="adviceModeTag" style="font-size:12px;color:#d7b997"></span>
-          </div>
-          <div id="adviceHeadline" style="font-size:16px;font-weight:800;color:#fef08a;margin-bottom:6px">--</div>
-          <div id="adviceSummary" style="font-size:13px;color:#dfc5ad;margin-bottom:10px">--</div>
-          <div id="adviceSteps" style="display:flex;flex-direction:column;gap:6px"></div>
-        </div>
-
-        <div class="card">
-          <div class="card-title"><span>系统日志 / OCR 反馈 / 大模型深度参谋输出</span></div>
+          <div class="card-title"><span>系统日志 / 识卡反馈</span></div>
           <div class="log-box" id="statusLog">正在连接本地运行引擎...</div>
         </div>
       </section>
@@ -745,10 +734,10 @@
         </div>
       </section>
 
-      <!-- Tab 5: 大模型深度参谋 -->
+      <!-- Tab 5: 视觉识卡 -->
       <section id="tab-llm" class="tab-pane">
         <div class="card">
-          <div class="card-title"><span>选择大模型服务商预设（本地启发式引擎始终免费离线运行，大模型为可选深度参谋）</span></div>
+          <div class="card-title"><span>竞技场识卡服务</span></div>
           <div class="grid-4" style="margin-bottom:16px">
             <div class="provider-card" data-prov="deepseek" onclick="selectProvider('deepseek')">DeepSeek</div>
             <div class="provider-card" data-prov="gemini" onclick="selectProvider('gemini')">Google Gemini</div>
@@ -757,39 +746,50 @@
           </div>
 
           <div class="form-row">
-            <div><div class="form-label">启用大模型深度参谋</div><div class="form-hint">启用后可通过 Ctrl+Shift+A 一键请求大模型分析复杂场面与竞技场抉择</div></div>
+            <div><div class="form-label">使用视觉模型识卡</div><div class="form-hint">开启后，竞技场识卡会向所选服务发送候选卡区域截图和职业，服务商可能收费。关闭后使用 Windows 离线 OCR。</div></div>
             <label class="switch"><input type="checkbox" id="llmEnabled" /><span class="slider"></span></label>
-          </div>
-          <div class="form-row">
-            <div><div class="form-label">轮到我方回合时自动分析</div><div class="form-hint">默认关闭以节省 Token；开启后每回合切回己方时自动异步调用</div></div>
-            <label class="switch"><input type="checkbox" id="llmAuto" /><span class="slider"></span></label>
           </div>
 
           <div class="grid-2" style="margin-top:14px">
             <div>
               <div class="form-label" style="margin-bottom:6px">API Base URL</div>
-              <input id="llmUrl" style="width:100%" placeholder="https://api.deepseek.com/v1" />
-            </div>
-            <div>
-              <div class="form-label" style="margin-bottom:6px">文本决策模型名</div>
-              <input id="llmModel" style="width:100%" placeholder="deepseek-chat" />
+              <input id="llmUrl" style="width:100%" placeholder="https://api.deepseek.com" oninput="resetKey()" />
+              <div class="form-hint" id="httpWarning" style="color:#ffba83" hidden>公网 HTTP 会明文传输密钥和识卡截图，建议使用网关的 HTTPS 地址。</div>
             </div>
             <div>
               <div class="form-label" style="margin-bottom:6px">API Key（Ollama 本地可留空）</div>
               <div style="display:flex;gap:8px">
-                <input id="llmKey" type="password" style="flex:1" placeholder="sk-..." />
+                <input id="llmKey" type="password" autocomplete="off" style="flex:1;min-width:0" placeholder="sk-..." oninput="clearModels()" />
                 <button class="btn-ghost" onclick="toggleKeyVis()">显/隐</button>
+                <button class="btn-ghost" onclick="clearKey()">清除</button>
               </div>
             </div>
-            <div>
-              <div class="form-label" style="margin-bottom:6px">多模态视觉识卡模型（可选）</div>
-              <input id="llmVision" style="width:100%" placeholder="留空默认使用 Windows 离线中文 OCR" />
+            <div id="protocolRow" hidden>
+              <div class="form-label" style="margin-bottom:6px">OpenAI / Sub2API 接口协议</div>
+              <select style="width:100%" id="llmProtocol">
+                <option value="chat">Chat Completions</option>
+                <option value="responses">Responses</option>
+              </select>
+              <div class="form-hint" id="protocolHint"></div>
+            </div>
+            <div id="modelRow">
+              <div class="form-label" style="margin-bottom:6px">可用模型</div>
+              <button class="btn-ghost" id="listModels" onclick="loadModels()">读取可用模型</button>
+              <div class="form-hint" role="status" id="modelsHint"></div>
+            </div>
+            <div class="model-field" style="grid-column:1 / -1">
+              <div class="form-label"><span id="visionLabel">多模态视觉识卡模型（可选）</span>
+                <button id="visionToggle" hidden onclick="toggleModelInput()">手动输入</button>
+              </div>
+              <input id="llmVision" aria-labelledby="visionLabel" placeholder="留空使用 Windows 离线 OCR" oninput="updateModelHint()" />
+              <select id="visionList" aria-labelledby="visionLabel" hidden onchange="chooseModel()"></select>
+              <div class="form-hint" id="visionHint"></div>
             </div>
           </div>
 
-          <div style="margin-top:16px;display:flex;gap:10px">
-            <button class="btn-gold" onclick="saveLlm()">保存大模型配置</button>
-            <button class="btn-emerald" onclick="saveLlm().then(()=>doAction({action:'run_llm'}))">保存并立即测试分析</button>
+          <div class="form-hint" style="margin-top:12px">密钥保存在本机 data/config.json。请勿分享此文件。</div>
+          <div style="margin-top:12px;display:flex;gap:10px">
+            <button class="btn-gold" onclick="saveLlm()">保存识卡设置</button>
           </div>
         </div>
       </section>
@@ -806,10 +806,10 @@ const CLASSES = [
   ['WARLOCK','术士'],['PRIEST','牧师'],['DEMONHUNTER','恶魔猎手']
 ];
 const PRESETS = {
-  deepseek: { url: 'https://api.deepseek.com/v1', model: 'deepseek-chat', vision: '' },
-  gemini: { url: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash', vision: 'gemini-2.5-flash' },
-  openai: { url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', vision: 'gpt-4o-mini' },
-  ollama: { url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:14b', vision: '' }
+  deepseek: { url: 'https://api.deepseek.com', vision: '' },
+  gemini: { url: 'https://generativelanguage.googleapis.com/v1beta/openai', vision: 'gemini-2.5-flash' },
+  openai: { url: 'https://api.openai.com/v1', vision: 'gpt-4o-mini' },
+  ollama: { url: 'http://127.0.0.1:11434/v1', vision: '' }
 };
 
 let currentState = null;
@@ -838,7 +838,7 @@ function switchTab(id, btn) {
     arena: '竞技场 3 选 1 专属选取率工作台',
     deck: '炉石卡组代码导入与每日任务追踪',
     overlay: '悬浮窗外观与高分屏自适应缩放',
-    llm: '大模型深度参谋配置'
+    llm: '竞技场视觉识卡'
   };
   document.querySelector('.content').scrollTop=0;
   document.getElementById('pageTitle').textContent = titles[id] || '';
@@ -929,7 +929,7 @@ function renderState(st) {
 
   const modeLabels = { Idle:'待机中', Constructed:'传统对战', ArenaDraft:st.snapshot.arena_draft.draft_mode==='DRAFTING'?'竞技场选牌':'竞技场大厅', ArenaMatch:'竞技场实战', Battlegrounds:'酒馆战棋' };
   document.getElementById('kpiMode').textContent = modeLabels[st.snapshot.mode] || st.snapshot.mode;
-  document.getElementById('kpiTurn').textContent = st.snapshot.is_demo ? '当前处于演示预览' : (st.snapshot.mode === 'ArenaDraft' ? st.snapshot.my_deck_count+' 张已同步' : st.snapshot.turn ? '第 ' + st.snapshot.turn + ' 回合' : '等待对局');
+  document.getElementById('kpiTurn').textContent = st.snapshot.is_demo ? '当前处于演示预览' : (st.snapshot.mode === 'ArenaDraft' ? st.snapshot.my_deck_count+' 张已同步' : st.display_turn ? '第 ' + st.display_turn + ' 回合' : '等待对局');
 
   document.getElementById('kpiScreen').textContent = st.screen.effective_scale + '%';
   document.getElementById('kpiScaleSub').textContent = `${st.screen.width}×${st.screen.height} · DPI ${st.screen.dpi_pct}%`;
@@ -985,12 +985,6 @@ function renderState(st) {
     else if (st.snapshot.mode === 'Constructed' || st.snapshot.mode === 'ArenaMatch') document.getElementById('demo-constructed').classList.add('active');
 
   }
-  document.getElementById('adviceHeadline').textContent = st.advice.headline || '--';
-  document.getElementById('adviceSummary').textContent = st.advice.summary || '--';
-  document.getElementById('adviceModeTag').textContent = st.snapshot.mode_detail || '';
-  document.getElementById('adviceSteps').innerHTML = (st.advice.steps || []).map((s, i) =>
-    `<div style="background:rgba(27,17,22,0.85);padding:9px 12px;border-radius:8px;border-left:3px solid #f2c96b;font-size:13.5px">${escapeHtml(s)}</div>`
-  ).join('');
   document.getElementById('statusLog').textContent = [st.snapshot.log_status,st.dashboard_log].filter(Boolean).join('\n');
 
   // 同步竞技场 3 选 1 卡片选取率
@@ -1085,11 +1079,10 @@ function renderState(st) {
     selectedProvider = llm.provider || 'deepseek';
     updateProviderCards();
     document.getElementById('llmEnabled').checked = !!llm.enabled;
-    document.getElementById('llmAuto').checked = !!llm.auto_analyze_turn;
     document.getElementById('llmUrl').value = llm.base_url || '';
-    document.getElementById('llmModel').value = llm.model || '';
+    document.getElementById('llmProtocol').value = llm.use_responses ? 'responses':'chat';
     document.getElementById('llmVision').value = llm.vision_model || '';
-    document.getElementById('llmKey').value = llm.api_key || '';
+    resetKey();
   } else {
     document.getElementById('ovClickThrough').checked = !!st.config.overlay.click_through;
   }
@@ -1196,13 +1189,15 @@ function saveOverlay() {
 }
 
 function selectProvider(p) {
+  if(selectedProvider===p)return;
   selectedProvider = p;
+  document.getElementById('llmProtocol').value='chat';
   updateProviderCards();
   const preset = PRESETS[p];
   if (preset) {
     document.getElementById('llmUrl').value = preset.url;
-    document.getElementById('llmModel').value = preset.model;
     document.getElementById('llmVision').value = preset.vision;
+    resetKey();
   }
 }
 
@@ -1217,17 +1212,121 @@ function toggleKeyVis() {
   inp.type = inp.type === 'password' ? 'text' : 'password';
 }
 
-function saveLlm() {
-  return doAction({
+let forgetKey=false;
+let modelRequest=0;
+let catalog=null;
+function modelFields(){
+  const get=id=>document.getElementById(id);
+  return {input:get('llmVision'),list:get('visionList'),toggle:get('visionToggle'),hint:get('visionHint')};
+}
+function updateModelHint(){
+  const {input,hint}=modelFields(), id=input.value.trim();
+  if(!catalog){hint.textContent='';return;}
+  if(!id){
+    hint.textContent='使用 Windows 离线 OCR，不发送截图。';
+  }else if(!catalog.ids.includes(id)){
+    hint.textContent='当前模型未在列表中，请确认名称或重新选择。';
+  }else{
+    const support=catalog.image.get(id);
+    hint.textContent=support===true?'网关已标注支持图片输入。':support===false?
+      '此模型不支持图片输入，请重新选择。':'网关未注明图像能力，请确认此模型支持图片输入。';
+  }
+}
+function chooseModel(){
+  const {input,list}=modelFields();
+  input.value=list.value;
+  if(!list.value) document.getElementById('llmEnabled').checked=false;
+  updateModelHint();
+}
+function showModelList(){
+  const {input,list,toggle}=modelFields();
+  const value=input.value.trim();
+  list.replaceChildren(new Option('Windows 离线 OCR（不使用视觉模型）',''));
+  for(const [supported,label] of [[true,'支持图片输入'],[undefined,'图像能力未注明']]){
+    const ids=catalog.ids.filter(id=>catalog.image.get(id)===supported);
+    if(!ids.length)continue;
+    const group=document.createElement('optgroup');
+    group.label=label;
+    group.append(...ids.map(id=>new Option(id,id)));
+    list.append(group);
+  }
+  if(value && (!catalog.ids.includes(value) || catalog.image.get(value)===false)){
+    const original=new Option(value+'（当前配置）',value);
+    original.disabled=true;
+    list.append(original);
+  }
+  list.value=value;
+  input.hidden=true;
+  list.hidden=toggle.hidden=false;
+  toggle.textContent='手动输入';
+  updateModelHint();
+}
+function toggleModelInput(){
+  const {input,list,toggle}=modelFields();
+  if(list.hidden){showModelList();list.focus();return;}
+  list.hidden=true;
+  input.hidden=false;
+  toggle.textContent='从列表选择';
+  input.focus();
+}
+function clearModels(){
+  modelRequest++;
+  catalog=null;
+  const {input,list,toggle,hint}=modelFields();
+  list.replaceChildren();
+  list.hidden=toggle.hidden=true;
+  input.hidden=false;
+  hint.textContent='';
+  document.getElementById('listModels').disabled=false;
+  document.getElementById('modelsHint').textContent='读取后可选择支持图片输入的模型，也可手动输入。';
+}
+function connectionFields(){
+  const key=document.getElementById('llmKey').value.trim();
+  return {provider:selectedProvider,base_url:document.getElementById('llmUrl').value.trim(),api_key:key || (forgetKey?'':undefined)};
+}
+async function loadModels(){
+  const btn=document.getElementById('listModels'), hint=document.getElementById('modelsHint');
+  const seq=++modelRequest;
+  btn.disabled=true;
+  hint.textContent='正在查询模型列表…';
+  const res=await doAction({action:'llm_models',...connectionFields()});
+  if(seq!==modelRequest)return;
+  btn.disabled=false;
+  if(!res?.ok){hint.textContent=res?.error||'查询失败。';return;}
+  catalog={ids:res.models,image:new Map(Object.entries(res.image_input||{}))};
+  showModelList();
+  hint.textContent='已读取 '+res.models.length+' 个模型，已过滤明确不支持图片输入的模型。';
+}
+function resetKey(keepModels=false){
+  if(!keepModels)clearModels();
+  const base=document.getElementById('llmUrl').value.trim().replace(/\/+$/,'');
+  document.getElementById('httpWarning').hidden=!/^http:\/\//i.test(base)||/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(base);
+  document.getElementById('protocolRow').hidden=selectedProvider!=='openai';
+  document.getElementById('modelRow').style.gridColumn=selectedProvider==='openai'?'':'1 / -1';
+  const protocol=document.getElementById('llmProtocol');
+  protocol.disabled=base.endsWith('/responses')||base.endsWith('/chat/completions');
+  if(protocol.disabled)protocol.value=base.endsWith('/responses')?'responses':'chat';
+  document.getElementById('protocolHint').textContent=protocol.disabled?'完整地址已指定接口。改用 /v1 基础地址即可切换。':'基础地址通常以 /v1 结尾。仅支持 Responses 的网关请选择 Responses。';
+  const field=document.getElementById('llmKey'), cfg=currentState?.config.llm;
+  field.value=''; field.type='password'; forgetKey=false;
+  const saved=currentState?.has_llm_key && cfg.provider===selectedProvider && cfg.base_url.replace(/\/+$/,'')===base;
+  field.placeholder=saved?'已保存 · 留空沿用':'输入 API Key';
+}
+function clearKey(){
+  resetKey();forgetKey=true;
+  document.getElementById('llmKey').placeholder='保存后清除';
+  document.getElementById('llmEnabled').checked=false;
+}
+async function saveLlm() {
+  const result=await doAction({
     action: 'save_llm',
     enabled: document.getElementById('llmEnabled').checked,
-    auto_analyze_turn: document.getElementById('llmAuto').checked,
-    provider: selectedProvider,
-    base_url: document.getElementById('llmUrl').value,
-    model: document.getElementById('llmModel').value,
+    ...connectionFields(),
+    use_responses: selectedProvider==='openai' && document.getElementById('llmProtocol').value==='responses',
     vision_model: document.getElementById('llmVision').value,
-    api_key: document.getElementById('llmKey').value
   });
+  if(result?.ok)resetKey(true);
+  return result;
 }
 
 function escapeHtml(s) {

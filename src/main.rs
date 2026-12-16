@@ -40,7 +40,7 @@ fn main() {
         }
         return;
     }
-    // 支持命令行 --self-test 快速无头自检（校验三模式状态机、AI引擎、卡牌库与日志探测）
+    // 支持命令行 --self-test 快速无头自检（校验三模式状态机、选牌统计、卡牌库与日志探测）
     if args.iter().any(|a| a == "--self-test") {
         run_self_test(&cfg, &db);
         return;
@@ -70,12 +70,11 @@ fn run_self_test(cfg: &config::AppConfig, db: &carddb::CardDb) {
     for mode in ["constructed", "arena_draft", "battlegrounds"] {
         logwatch::load_demo_scenario(mode, &mut tracker, db);
         let snap = tracker.snapshot(db);
-        let adv = ai::evaluate_local(&snap, "", "");
-        println!("[自检][{}] 标题：{}", snap.mode.label_cn(), adv.headline);
-        println!("[自检][{}] 摘要：{}", snap.mode.label_cn(), adv.summary);
-        for s in adv.steps.iter().take(3) {
-            println!("    - {}", s);
+        let hints = ai::card_hints(&snap, &Default::default());
+        if mode == "arena_draft" {
+            assert_eq!(hints.arena_picks.len(), 3);
         }
+        println!("[自检][{}] 已加载演示数据", snap.mode.label_cn());
     }
     let work = ui::tracker::primary_work_area();
     println!(

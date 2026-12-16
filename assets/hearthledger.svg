@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="gold" x2="0.16" y2="1">
+      <stop stop-color="#fff5b5"/><stop offset=".28" stop-color="#ffbd48"/>
+      <stop offset=".56" stop-color="#b45412"/><stop offset=".79" stop-color="#ffd25f"/>
+      <stop offset="1" stop-color="#ad4b11"/>
+    </linearGradient>
+    <linearGradient id="sky" x2=".2" y2="1">
+      <stop stop-color="#80ffff"/><stop offset=".4" stop-color="#00b8ff"/>
+      <stop offset=".78" stop-color="#1754de"/><stop offset="1" stop-color="#2124ad"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#fff"/><stop offset=".48" stop-color="#7efbff" stop-opacity=".68"/>
+      <stop offset="1" stop-color="#1be7ff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g stroke-linejoin="round">
+    <path fill="#743113" stroke="#321829" stroke-width="7" d="M128 6 244 66 224 183 128 251 32 183 12 66Z"/>
+    <path fill="url(#gold)" stroke="#ffdc7d" stroke-width="4" d="M128 6 243 65 222 179 128 246 34 179 13 65Z"/>
+    <path fill="#fff0a4" d="M13 65 128 6 243 65 212 80 128 39 44 80Z"/>
+    <path fill="#f7a434" d="M128 6 243 65 212 80 128 39Z"/>
+    <path fill="#ffce60" d="M34 179 61 162 128 209 128 246Z"/>
+    <path fill="#b85b14" d="M222 179 195 162 128 209 128 246Z"/>
+    <path fill="#673114" stroke="url(#gold)" stroke-width="5" d="M128 23 226 75 208 169 128 227 48 169 30 75Z"/>
+    <path fill="#0b2047" stroke="#ffc454" stroke-width="4" d="M128 31 218 78 201 164 128 218 55 164 38 78Z"/>
+    <path fill="url(#sky)" d="M128 43 207 85 192 157 128 205 64 157 49 85Z"/>
+    <path fill="#9bffff" d="M49 85 128 43 97 88 77 118Z"/>
+    <path fill="#14daff" d="M128 43 207 85 157 89Z"/>
+    <path fill="#004ac3" d="M207 85 192 157 168 141 157 89Z"/>
+    <path fill="#1632ad" d="M192 157 128 205 168 141Z"/>
+    <path fill="#257dff" d="M64 157 128 205 90 141Z"/>
+    <path fill="#0060c9" d="M49 85 90 141 64 157Z"/>
+    <path fill="#69ecff" d="M49 85 64 157 70 141Z"/>
+    <path fill="#44caff" d="M207 85 192 157 186 137Z"/>
+    <path fill="#56bbff" d="M128 205 90 141 128 165 168 141Z"/>
+    <circle cx="128" cy="120" r="78" fill="url(#glow)"/>
+    <path fill="#095ac6" d="M128 54 146 104 188 121 146 140 128 192 110 140 68 121 110 104Z"/>
+    <path fill="#fff" d="M128 51 146 100 187 117 146 134 128 184 110 134 69 117 110 100Z"/>
+    <path fill="#c7f9ff" d="M128 117 187 117 146 134 128 184Z"/>
+    <path fill="#fff" d="M128 51 128 117 110 100Z"/>
+    <path fill="#fffde1" d="M13 65 128 6 110 20 34 64 17 79Z"/>
+    <path fill="#ffed98" d="M243 65 225 81 208 169 214 145Z"/>
+    <path fill="#fff4b3" d="M34 179 70 198 128 246Z"/>
+  </g>
+</svg>

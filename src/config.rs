@@ -52,10 +52,10 @@ fn default_ui_scale() -> f32 {
     1.0
 }
 
-/// 可选大模型深度参谋配置（支持 DeepSeek / Gemini / OpenAI 兼容 / 本地 Ollama）
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// 竞技场多模态视觉识卡配置。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LlmConfig {
-    /// 是否启用大模型参谋
+    /// 关闭时使用 Windows 离线 OCR。
     pub enabled: bool,
     /// 服务商类型：deepseek / openai / gemini / ollama
     pub provider: String,
@@ -63,12 +63,11 @@ pub struct LlmConfig {
     pub base_url: String,
     /// API 密钥（本地 Ollama 可留空）
     pub api_key: String,
-    /// 文本决策模型名称
-    pub model: String,
+    /// OpenAI 兼容网关可单独选择 Responses，不改变已保存密钥绑定的地址。
+    #[serde(default)]
+    pub use_responses: bool,
     /// 多模态视觉识卡模型（可选，用于竞技场截图辅助识卡）
     pub vision_model: String,
-    /// 是否在轮到自己回合时自动调用大模型
-    pub auto_analyze_turn: bool,
     /// 请求超时时间（秒）
     pub timeout_seconds: u64,
 }
@@ -131,11 +130,10 @@ impl AppConfig {
             llm: LlmConfig {
                 enabled: false,
                 provider: "deepseek".to_string(),
-                base_url: "https://api.deepseek.com/v1".to_string(),
+                base_url: "https://api.deepseek.com".to_string(),
                 api_key: String::new(),
-                model: "deepseek-chat".to_string(),
+                use_responses: false,
                 vision_model: String::new(),
-                auto_analyze_turn: false,
                 timeout_seconds: 25,
             },
             quests: vec![
@@ -190,6 +188,9 @@ impl AppConfig {
         }
         if self.llm.provider.trim().is_empty() {
             self.llm.provider = "deepseek".to_string();
+        }
+        if self.llm.vision_model.trim().is_empty() {
+            self.llm.enabled = false;
         }
     }
 
@@ -266,18 +267,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_turn_settings_are_ignored_and_vision_is_preserved() {
+        let mut old = serde_json::to_value(AppConfig::default_with_data_dir("")).unwrap();
+        old["llm"]["auto_analyze_turn"] = true.into();
+        old["llm"]["turn_coach"] = true.into();
+        old["llm"]["enabled"] = true.into();
+        old["llm"]["model"] = "text".into();
+        old["llm"]["vision_model"] = "vision".into();
+        let mut cfg: AppConfig = serde_json::from_value(old).unwrap();
+        cfg.normalize("");
+        assert!(cfg.llm.enabled);
+        assert_eq!(cfg.llm.vision_model, "vision");
+        let saved = serde_json::to_value(&cfg.llm).unwrap();
+        for key in ["auto_analyze_turn", "turn_coach", "model"] {
+            assert!(saved.get(key).is_none());
+        }
+        cfg.llm.vision_model.clear();
+        cfg.normalize("");
+        assert!(!cfg.llm.enabled);
+    }
+
+    #[test]
     fn test_config_roundtrip() {
         let tmp = std::env::temp_dir().join("hearthledger_cfg_test");
         let _ = fs::remove_dir_all(&tmp);
         let mut cfg = AppConfig::load_or_create(&tmp).expect("应当成功创建默认配置");
         assert_eq!(cfg.quests.len(), 3);
         cfg.overlay.opacity = 0.85;
-        cfg.llm.model = "gemini-2.5-flash".to_string();
+        cfg.llm.vision_model = "gemini-2.5-flash".to_string();
         cfg.save().expect("保存配置应当成功");
 
         let reloaded = AppConfig::load_or_create(&tmp).expect("重新加载应当成功");
         assert!((reloaded.overlay.opacity - 0.85).abs() < 0.001);
-        assert_eq!(reloaded.llm.model, "gemini-2.5-flash");
+        assert_eq!(reloaded.llm.vision_model, "gemini-2.5-flash");
         let _ = fs::remove_dir_all(&tmp);
     }
 }

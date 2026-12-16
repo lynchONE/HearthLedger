@@ -87,39 +87,6 @@ impl Entity {
         (self.health - self.damage).max(0)
     }
 
-    pub fn remaining_durability(&self) -> i32 {
-        (self.durability - self.damage).max(0)
-    }
-
-    pub fn max_attacks(&self) -> i32 {
-        if self.windfury {
-            2
-        } else {
-            1
-        }
-    }
-
-    pub fn remaining_attacks(&self) -> i32 {
-        if self.attack <= 0 || self.frozen || self.cant_attack {
-            return 0;
-        }
-        if self.exhausted && !self.charge && !self.rush {
-            return 0;
-        }
-        (self.max_attacks() - self.num_attacks_this_turn).max(0)
-    }
-
-    /// 当前是否能直接攻击敌方英雄（突袭刚上场不能打脸）
-    pub fn can_attack_hero_now(&self) -> bool {
-        if self.remaining_attacks() <= 0 {
-            return false;
-        }
-        if self.exhausted && self.rush && !self.charge {
-            return false;
-        }
-        true
-    }
-
     /// 从卡牌库补充缺失的中文名称、默认身材、描述与机制
     pub fn enrich_from_db(&mut self, db: &CardDb) {
         if self.card_id.is_empty() {
@@ -338,7 +305,7 @@ impl ArenaDraftState {
     }
 }
 
-/// 渲染层与 AI 引擎消费的不可变实时局面快照
+/// 渲染层使用的不可变实时局面快照
 #[derive(Debug, Clone, Serialize)]
 pub struct GameSnapshot {
     pub mode: GameMode,
@@ -407,6 +374,14 @@ pub struct GameSnapshot {
 }
 
 impl GameSnapshot {
+    /// 传统和竞技场日志中双方每人行动一次各增加一个 TURN。
+    pub fn display_turn(&self) -> i32 {
+        match self.mode {
+            GameMode::Constructed | GameMode::ArenaMatch => (self.turn + 1) / 2,
+            _ => self.turn,
+        }
+    }
+
     pub fn opening_cards(&self) -> impl Iterator<Item = &Entity> {
         self.my_hand.iter().filter(|c| !c.is_coin())
     }
@@ -980,14 +955,16 @@ impl GameTracker {
             .unwrap_or_default()
     }
 
-    /// 导出供 AI 与 Direct2D 悬浮窗使用的完整实时快照
+    /// 导出供面板与 Direct2D 悬浮窗使用的完整实时快照
     pub fn snapshot(&self, db: &CardDb) -> GameSnapshot {
         let mut snap = GameSnapshot {
             mode: self.mode,
             mode_detail: self.mode_detail.clone(),
             turn: self.turn,
             step: self.step.clone(),
-            is_mulligan: self.step == "BEGIN_MULLIGAN" && !self.mulligan_submitted && self.turn <= 1,
+            is_mulligan: self.step == "BEGIN_MULLIGAN"
+                && !self.mulligan_submitted
+                && self.turn <= 1,
             is_demo: self.is_demo,
             arena_draft: self.arena_draft.clone(),
             known_decks: self.known_decks.clone(),

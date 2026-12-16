@@ -15,9 +15,9 @@ use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_D
 use windows::Win32::Graphics::Gdi::CreateSolidBrush;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, RegisterClassW,
-    SetForegroundWindow, ShowWindow, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_SIZE, WNDCLASSW,
-    WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, IsWindowVisible,
+    RegisterClassExW, SetForegroundWindow, ShowWindow, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_SIZE,
+    WNDCLASSEXW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
 };
 
 const DASHBOARD_CLASS: &str = "HearthLedgerModernWebView2DashboardClass";
@@ -29,8 +29,7 @@ struct DashInner {
     cache_dir: PathBuf,
 }
 
-/// 按需加载的现代暗黑炉石风主控面板（基于系统内置 WebView2）
-/// 关闭窗口时彻底销毁 WebView2 Controller 与 HWND，确保打游戏时零 WebView2 内存残留！
+/// 按需创建主控面板，关闭后释放 WebView2。
 pub struct DashboardManager {
     inner: Rc<RefCell<DashInner>>,
 }
@@ -42,19 +41,27 @@ struct DashUserData {
 impl DashboardManager {
     pub fn register_class() -> Result<(), String> {
         unsafe {
-            let hinst = GetModuleHandleW(PCWSTR::null())
-                .map_err(|e| format!("获取模块句柄失败: {}", e))?;
+            let hinst =
+                GetModuleHandleW(PCWSTR::null()).map_err(|e| format!("获取模块句柄失败: {}", e))?;
             let cls = to_wide_null(DASHBOARD_CLASS);
             // 深色背景画刷，避免 WebView2 初始化瞬间白屏闪烁
             let dark_brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x001A0E09));
-            let wc = WNDCLASSW {
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(dashboard_wnd_proc),
+                hIcon: super::icon::load(false)?,
+                hIconSm: super::icon::load(true)?,
                 hInstance: hinst.into(),
                 hbrBackground: dark_brush,
                 lpszClassName: as_pcwstr(&cls),
                 ..Default::default()
             };
-            let _ = RegisterClassW(&wc);
+            if RegisterClassExW(&wc) == 0 {
+                return Err(format!(
+                    "主控面板注册失败: {}",
+                    windows::core::Error::from_win32()
+                ));
+            }
             Ok(())
         }
     }
@@ -70,12 +77,14 @@ impl DashboardManager {
         }
     }
 
-    /// 打开或置前主控面板（若先前已关闭释放，则按需毫秒级重建）
     pub fn open(&self) {
         let existing_hwnd = self.inner.borrow().hwnd;
         if !existing_hwnd.0.is_null() {
             unsafe {
                 let _ = ShowWindow(existing_hwnd, SW_SHOW);
+                if let Some(controller) = &self.inner.borrow().controller {
+                    let _ = controller.SetIsVisible(true);
+                }
                 let _ = SetForegroundWindow(existing_hwnd);
             }
             return;
@@ -83,8 +92,12 @@ impl DashboardManager {
 
         let work = primary_work_area();
         let scale = compute_adaptive_scale(work, 1.0);
-        let win_w = ((1120.0 * scale).round() as i32).min(work.width() - 80).max(860);
-        let win_h = ((740.0 * scale).round() as i32).min(work.height() - 80).max(600);
+        let win_w = ((1120.0 * scale).round() as i32)
+            .min(work.width() - 80)
+            .max(860);
+        let win_h = ((740.0 * scale).round() as i32)
+            .min(work.height() - 80)
+            .max(600);
         let win_x = work.left + (work.width() - win_w) / 2;
         let win_y = work.top + (work.height() - win_h) / 2;
 
@@ -93,7 +106,7 @@ impl DashboardManager {
                 return;
             };
             let cls = to_wide_null(DASHBOARD_CLASS);
-            let title = to_wide_null("HearthLedger · 炉石传说全模式记牌器与 AI 参谋");
+            let title = to_wide_null("HearthLedger · 炉石传说记牌助手");
             let ud = Box::into_raw(Box::new(DashUserData {
                 inner: Rc::clone(&self.inner),
             }));
@@ -128,6 +141,10 @@ impl DashboardManager {
             );
 
             let _ = ShowWindow(hwnd, SW_SHOW);
+            // 从隐藏启动的托盘进程首次打开面板时，Windows 可能沿用启动器的 SW_HIDE。
+            if !IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
             let _ = SetForegroundWindow(hwnd);
 
             self.init_webview2(hwnd);
@@ -169,7 +186,7 @@ impl DashboardManager {
                             let mut rc = RECT::default();
                             let _ = GetClientRect(hwnd, &mut rc);
                             let _ = ctrl.SetBounds(rc);
-                            let _ = ctrl.SetIsVisible(true);
+                            let _ = ctrl.SetIsVisible(IsWindowVisible(hwnd).as_bool());
 
                             if let Ok(wv) = ctrl.CoreWebView2() {
                                 if let Ok(settings) = wv.Settings() {
@@ -228,7 +245,7 @@ unsafe extern "system" fn dashboard_wnd_proc(
     if msg == WM_NCCREATE {
         let cs = &*(lparam.0 as *const CREATESTRUCTW);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
-        return LRESULT(1);
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
 
     let ud_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut DashUserData;

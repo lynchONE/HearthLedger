@@ -167,8 +167,6 @@ pub fn evaluate_with_stats(snap: &GameSnapshot, stats: &PickStats) -> AiAdvice {
             ],
             mulligan_tips: Vec::new(),
             arena_picks: Vec::new(),
-            llm_status: String::new(),
-            llm_analysis: String::new(),
         };
     }
 

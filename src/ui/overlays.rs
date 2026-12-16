@@ -82,6 +82,7 @@ impl OverlayWindow {
             let cls = to_wide_null(OVERLAY_CLASS_NAME);
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(overlay_wnd_proc),
+                hIcon: super::icon::load(false)?,
                 hInstance: hinst.into(),
                 lpszClassName: as_pcwstr(&cls),
                 ..Default::default()

@@ -182,6 +182,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "chrono",
+ "find-msvc-tools",
  "jpeg-decoder",
  "lz4_flex",
  "memchr",

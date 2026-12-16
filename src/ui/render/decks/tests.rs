@@ -167,7 +167,7 @@ fn tracker_images() {
         start.entities.insert(e.id, e);
     }
     let opening = start.snapshot(&db);
-    let tips = crate::ai::evaluate_local(&opening, "", "");
+    let tips = crate::ai::card_hints(&opening, &Default::default());
     assert_eq!(
         tips.mulligan_tips.iter().map(|t| t.keep).collect::<Vec<_>>(),
         [Some(false), Some(true), Some(false)]
@@ -186,7 +186,7 @@ fn tracker_images() {
         zone_pos: 5,
         ..Default::default()
     });
-    let second = crate::ai::evaluate_local(&back, "", "");
+    let second = crate::ai::card_hints(&back, &Default::default());
     assert_eq!(second.mulligan_tips.len(), 4);
     assert_eq!(second.mulligan_tips[1].keep, Some(false));
     s.opp_played_cards = arena.my_deck_remaining.clone();
@@ -464,7 +464,7 @@ fn opening_replay() {
         }
         if line.contains("GameState.SendChoices() - id=") && line.contains("ChoiceType=MULLIGAN") {
             let snap = tr.snapshot(&db);
-            let adv = crate::ai::evaluate_local(&snap, "", "");
+            let adv = crate::ai::card_hints(&snap, &Default::default());
             println!(
                 "opening {:?} with {} known deck rows {:?}",
                 snap.mode,

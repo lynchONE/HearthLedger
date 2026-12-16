@@ -55,18 +55,44 @@ fn handle_connection(mut stream: TcpStream, rt: &Arc<SharedRuntime>) -> Result<(
     let target = parts[1];
 
     let mut content_len = 0usize;
+    let expected_host = stream.local_addr().map_err(|e| e.to_string())?.to_string();
+    let mut local_host = false;
+    let mut json_body = false;
+    let mut local_origin = true;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
             break;
         }
         if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case("host") {
+                local_host = v.trim() == expected_host;
+            }
+            if k.eq_ignore_ascii_case("origin") {
+                local_origin = v.trim() == format!("http://{expected_host}");
+            }
+            if k.eq_ignore_ascii_case("content-type") {
+                json_body = v
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .eq_ignore_ascii_case("application/json");
+            }
             if k.trim().eq_ignore_ascii_case("content-length") {
                 content_len = v.trim().parse::<usize>().unwrap_or(0);
             }
         }
     }
 
+    if !local_host || !local_origin || (method == "POST" && !json_body) {
+        write_json(
+            &mut stream,
+            "403 Forbidden",
+            &json!({"error":"仅允许本机面板请求"}),
+        );
+        return Ok(());
+    }
     let mut body_bytes = vec![0u8; content_len.min(2 * 1024 * 1024)];
     if content_len > 0 && !body_bytes.is_empty() {
         let _ = reader.read_exact(&mut body_bytes);
@@ -81,6 +107,14 @@ fn handle_connection(mut stream: TcpStream, rt: &Arc<SharedRuntime>) -> Result<(
                 "200 OK",
                 "text/html; charset=utf-8",
                 DASHBOARD_HTML.as_bytes(),
+            );
+        }
+        ("GET", "/hearthledger.svg") => {
+            write_response(
+                &mut stream,
+                "200 OK",
+                "image/svg+xml",
+                include_bytes!("../../assets/hearthledger.svg"),
             );
         }
         ("GET", "/api/state") => {
@@ -128,7 +162,9 @@ fn handle_connection(mut stream: TcpStream, rt: &Arc<SharedRuntime>) -> Result<(
 }
 
 fn build_state_json(rt: &Arc<SharedRuntime>) -> Value {
-    let cfg = rt.config.read().unwrap().clone();
+    let mut cfg = rt.config.read().unwrap().clone();
+    let has_key = !cfg.llm.api_key.is_empty();
+    cfg.llm.api_key.clear();
     let (snap, advice) = rt.snapshot_with_advice();
     let toast = rt.toast.read().unwrap().clone();
     let log = rt.dashboard_log.read().unwrap().clone();
@@ -142,7 +178,9 @@ fn build_state_json(rt: &Arc<SharedRuntime>) -> Value {
 
     json!({
         "config": cfg,
+        "has_llm_key": has_key,
         "snapshot": snap,
+        "display_turn": snap.display_turn(),
         "advice": advice,
         "toast": toast,
         "dashboard_log": log,
@@ -213,10 +251,6 @@ fn dispatch_action(rt: &Arc<SharedRuntime>, body: &Value) -> Value {
         "exit_demo" => {
             rt.set_preview(None);
             json!({ "ok": true })
-        }
-        "run_llm" => {
-            rt.trigger_llm_async();
-            json!({ "ok": true, "message": "正在异步调用大模型深度分析..." })
         }
         "arena_reset" => {
             let cls = body["hero_class"].as_str().unwrap_or("MAGE");
@@ -463,41 +497,62 @@ fn dispatch_action(rt: &Arc<SharedRuntime>, body: &Value) -> Value {
                 Err(e) => json!({ "ok": false, "error": e }),
             }
         }
+        "llm_models" => {
+            let mut cfg = rt.config.read().unwrap().llm.clone();
+            // URL 或服务商变更时，绝不向新地址发送原密钥。
+            update_llm_connection(&mut cfg, body);
+            match crate::ai::llm::list_models(&cfg) {
+                Ok(catalog) => json!({"ok":true, "models":catalog.models, "image_input":catalog.image_input}),
+                Err(error) => json!({"ok":false,"error":error}),
+            }
+        }
         "save_llm" => {
             let res = {
-                let mut cfg = rt.config.write().unwrap();
+                let mut saved = rt.config.write().unwrap();
+                let mut cfg = saved.clone();
                 if let Some(v) = body["enabled"].as_bool() {
                     cfg.llm.enabled = v;
                 }
-                if let Some(v) = body["auto_analyze_turn"].as_bool() {
-                    cfg.llm.auto_analyze_turn = v;
-                }
-                if let Some(v) = body["provider"].as_str() {
-                    cfg.llm.provider = v.to_string();
-                }
-                if let Some(v) = body["base_url"].as_str() {
-                    cfg.llm.base_url = v.trim().to_string();
-                }
-                if let Some(v) = body["model"].as_str() {
-                    cfg.llm.model = v.trim().to_string();
+                update_llm_connection(&mut cfg.llm, body);
+                if let Some(v) = body["use_responses"].as_bool() {
+                    cfg.llm.use_responses = v;
                 }
                 if let Some(v) = body["vision_model"].as_str() {
                     cfg.llm.vision_model = v.trim().to_string();
                 }
-                if let Some(v) = body["api_key"].as_str() {
-                    cfg.llm.api_key = v.trim().to_string();
+                if cfg.llm.enabled {
+                    if let Err(e) = crate::ai::llm::validate(&cfg.llm) {
+                        return json!({"ok":false,"error":e});
+                    }
                 }
-                cfg.save()
+                cfg.save().map(|_| *saved = cfg)
             };
             match res {
                 Ok(()) => {
-                    rt.push_feedback("大模型配置已保存", "大模型参谋参数已保存至 data/config.json。");
-                    json!({ "ok": true, "message": "大模型参谋配置已保存" })
+                    json!({ "ok": true, "message": "识卡设置已保存" })
                 }
                 Err(e) => json!({ "ok": false, "error": e }),
             }
         }
         _ => json!({ "ok": false, "error": "不支持的操作指令" }),
+    }
+}
+
+fn update_llm_connection(cfg: &mut crate::config::LlmConfig, body: &Value) {
+    if let Some(provider) = body["provider"].as_str() {
+        if cfg.provider != provider {
+            cfg.api_key.clear();
+            cfg.provider = provider.to_string();
+        }
+    }
+    if let Some(base) = body["base_url"].as_str().map(str::trim) {
+        if cfg.base_url.trim_end_matches('/') != base.trim_end_matches('/') {
+            cfg.api_key.clear();
+        }
+        cfg.base_url = base.to_string();
+    }
+    if let Some(key) = body["api_key"].as_str() {
+        cfg.api_key = key.trim().to_string();
     }
 }
 
@@ -559,4 +614,39 @@ fn percent_decode(input: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).to_string()
+}
+
+#[cfg(test)]
+mod llm_connection_tests {
+    use super::*;
+    #[test]
+    fn match_tracking_does_not_offer_turn_advice() {
+        let rt = SharedRuntime::new(
+            crate::config::AppConfig::default_with_data_dir("target/test-fixtures"),
+            crate::carddb::CardDb::new(std::path::Path::new("target/test-fixtures")),
+        );
+        rt.set_preview(Some("constructed"));
+        let (snap, hints) = rt.snapshot_with_advice();
+        assert!(snap.is_demo);
+        assert!(hints.headline.is_empty() && hints.steps.is_empty() && hints.summary.is_empty());
+        for action in ["run_llm", "open_coach", "coach_settings", "clear_coach"] {
+            let reply = dispatch_action(&rt, &json!({"action":action}));
+            assert_eq!(reply["error"], "不支持的操作指令");
+        }
+    }
+
+    #[test]
+    fn same_base_reuses_key_but_a_different_gateway_never_gets_it() {
+        let mut cfg = crate::config::AppConfig::default_with_data_dir("").llm;
+        cfg.api_key = "test-only".into();
+        let base = cfg.base_url.clone();
+        update_llm_connection(&mut cfg, &json!({"base_url": format!("{base}/"),"use_responses":true}));
+        assert_eq!(cfg.api_key, "test-only");
+        update_llm_connection(&mut cfg, &json!({"base_url":"https://example.invalid/v1"}));
+        assert!(cfg.api_key.is_empty());
+        update_llm_connection(&mut cfg, &json!({"api_key":"replacement"}));
+        assert_eq!(cfg.api_key, "replacement");
+        update_llm_connection(&mut cfg, &json!({"provider":"openai"}));
+        assert!(cfg.api_key.is_empty());
+    }
 }
