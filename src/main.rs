@@ -8,6 +8,7 @@ mod counters;
 mod gamestate;
 mod logwatch;
 mod ocr;
+mod opponent;
 mod parser;
 mod ui;
 

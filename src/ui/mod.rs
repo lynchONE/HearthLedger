@@ -62,7 +62,8 @@ fn visible_panels(
     [
         cfg.show_left && !draft,
         cfg.show_right,
-        (cfg.show_mulligan && snap.opening_count() > 0)
+        (cfg.opponent_badges && snap.opponent_slots() > 0)
+            || (cfg.show_mulligan && snap.opening_count() > 0)
             || (draft
                 && cfg.show_draft_scores
                 && (!snap.arena_draft.current_choices.is_empty()
@@ -106,6 +107,7 @@ pub struct SharedRuntime {
     recompute: Mutex<()>,
     pub pick_stats: RwLock<ai::picks::PickStats>,
     pub sync_picks: AtomicBool,
+    forecast: RwLock<Option<(crate::opponent::forecast::Pool, crate::opponent::forecast::Model)>>,
     preview: Mutex<Option<GameSnapshot>>,
     pub snapshot: RwLock<GameSnapshot>,
     pub advice: RwLock<AiAdvice>,
@@ -128,6 +130,7 @@ impl SharedRuntime {
         Arc::new(Self {
             pick_stats: RwLock::new(Default::default()),
             sync_picks: AtomicBool::new(false),
+            forecast: RwLock::new(None),
             config: RwLock::new(cfg),
             card_db,
             tracker: Mutex::new(tracker),
@@ -170,7 +173,7 @@ impl SharedRuntime {
     pub fn recompute_snapshot_and_advice(&self) {
         // 选牌、日志、样本更新可同时到达，禁止较早的快照覆盖较新的结果。
         let _guard = self.recompute.lock().unwrap();
-        let snap = {
+        let mut snap = {
             let mut tr = self.tracker.lock().unwrap();
             if tr.quests_dirty {
                 tr.quests_dirty = false;
@@ -186,6 +189,16 @@ impl SharedRuntime {
                 .clone()
                 .unwrap_or_else(|| tr.snapshot(&self.card_db))
         };
+        if self.config.read().unwrap().overlay.opponent_forecast {
+            if let Some(key) = crate::opponent::forecast::Pool::for_game(&snap) {
+                if let Some((_, model)) = self.forecast.read().unwrap().as_ref().filter(|(k, _)| k == &key) {
+                    snap.opponent.forecast = model.predict(&snap.opponent.originals, &self.card_db);
+                } else {
+                    snap.opponent.forecast.title = "套牌推测".into();
+                    snap.opponent.forecast.detail = "正在读取样本".into();
+                }
+            }
+        }
         let ls = self.llm_status.read().unwrap().clone();
         let lt = self.llm_text.read().unwrap().clone();
         let adv = ai::evaluate_with_stats(&snap, &ls, &lt, &self.pick_stats.read().unwrap());
@@ -577,13 +590,43 @@ struct HostUserData {
     ptr: *mut UiController,
 }
 
+fn hand_key(id: &str) -> Option<(i32, &str)> {
+    let (eid, cid) = id.strip_prefix("hand:")?.split_once(':')?;
+    Some((eid.parse().ok()?, cid))
+}
+
 impl UiController {
+    fn clear_hover(&mut self) {
+        self.card_preview.set_visible(false);
+        let linked = self
+            .overlay_data
+            .borrow_mut()
+            .hovered
+            .take()
+            .is_some_and(|v| v.impact.is_some());
+        if linked {
+            self.right_overlay.request_repaint();
+        }
+    }
     fn sync_data_and_repaint(&mut self) {
         let (snap, adv) = self.runtime.snapshot_with_advice();
         let cfg = self.runtime.config.read().unwrap().clone();
 
         {
             let mut ds = self.overlay_data.borrow_mut();
+            if let Some((id, _, _)) = &self.hover_target {
+                // 保持鼠标不动时，手牌、费用或场面变化也需要重算关联。
+                if let Some((eid, cid)) = hand_key(id) {
+                    if let Some(view) = ds.hovered.as_ref() {
+                        if !snap.my_hand.iter().any(|c| c.id == eid && c.card_id == cid)
+                            || self.runtime.card_db.impact(&snap, eid).as_ref() != view.impact.as_deref()
+                        {
+                            ds.hovered = None;
+                            self.card_preview.set_visible(false);
+                        }
+                    }
+                }
+            }
             ds.snapshot = snap;
             ds.advice = adv;
             ds.click_through = cfg.overlay.click_through;
@@ -609,6 +652,7 @@ impl UiController {
         );
         let dock_draft = !snap.is_demo;
         let opening = snap.opening_count();
+        let slots = snap.opponent_slots();
         self.left_overlay.panel.prepare(&snap);
         self.right_overlay.panel.prepare(&snap);
         let left_h = self.left_overlay.panel.ideal_height(&snap, true);
@@ -627,6 +671,10 @@ impl UiController {
         if opening > 0 {
             if let Some(h) = hs {
                 (layout.badges, badges_scale) = tracker::opening_layout(h.client, opening);
+            }
+        } else if slots > 0 {
+            if let Some(h) = hs {
+                (layout.badges, badges_scale) = tracker::opponent_layout(h.client, slots);
             }
         } else if snap_mode == GameMode::ArenaDraft {
             if let Some(h) = hs.filter(|_| dock_draft) {
@@ -654,7 +702,7 @@ impl UiController {
         }
         self.badges_overlay.set_opacity(cfg.overlay.opacity);
         self.badges_overlay
-            .set_click_through(opening > 0 || cfg.overlay.click_through);
+            .set_click_through(opening > 0 || slots > 0 || cfg.overlay.click_through);
         for ov in [&mut self.left_overlay, &mut self.right_overlay] {
             ov.set_opacity(cfg.overlay.opacity);
             ov.set_click_through(cfg.overlay.click_through);
@@ -701,7 +749,7 @@ impl UiController {
                 .borrow()
                 .hovered
                 .as_ref()
-                .is_some_and(|v| !v.candidates.is_empty())
+                .is_some_and(|v| v.can_scroll())
             && overlays::shift_pressed()
             && self.hover_target.as_ref().is_some_and(|(id, row, _)| {
                 [&self.badges_overlay, &self.right_overlay, &self.left_overlay]
@@ -725,8 +773,7 @@ impl UiController {
             };
         let Some((id, row)) = hit else {
             if self.hover_target.take().is_some() {
-                self.card_preview.set_visible(false);
-                self.overlay_data.borrow_mut().hovered = None;
+                self.clear_hover();
             }
             return;
         };
@@ -739,15 +786,24 @@ impl UiController {
                 }
             }
             _ => {
-                self.card_preview.set_visible(false);
-                self.overlay_data.borrow_mut().hovered = None;
                 self.hover_target = Some((id.into(), row, std::time::Instant::now()));
+                self.clear_hover();
                 return;
             }
         }
         let snap = self.runtime.snapshot.read().unwrap();
         let db = &self.runtime.card_db;
-        let mut preview = if let Some(key) = id.strip_prefix("counter:") {
+        let mut preview = if let Some((eid, cid)) = hand_key(id) {
+            let Some(card) = db.get_by_id(cid) else {
+                return;
+            };
+            if !snap.my_hand.iter().any(|e| e.id == eid && e.card_id == cid) {
+                return;
+            }
+            let mut view = db.card_preview(card, &snap.my_class, snap.mode == GameMode::ArenaMatch);
+            view.impact = db.impact(&snap, eid).map(Rc::new);
+            view
+        } else if let Some(key) = id.strip_prefix("counter:") {
             let Some((side, idx)) = key.split_once(':') else {
                 return;
             };
@@ -755,6 +811,16 @@ impl UiController {
                 return;
             };
             crate::carddb::preview::CardPreview::counter(side == "left", slot)
+        } else if id.starts_with("opp:") {
+            let Some(hand) = snap.opp_hand.iter().find(|h| h.hover_id() == id) else {
+                return;
+            };
+            db.opponent_preview(
+                hand,
+                &snap.opp_class,
+                snap.mode == GameMode::ArenaMatch,
+                &snap.opponent.format,
+            )
         } else if let Some(key) = id.strip_prefix("secret:") {
             let Some(view) = snap
                 .opp_secrets
@@ -800,7 +866,11 @@ impl UiController {
         drop(snap);
         let dip_w = preview.width();
         let dip_h = preview.height();
+        let linked = preview.impact.is_some();
         self.overlay_data.borrow_mut().hovered = Some(preview);
+        if linked {
+            self.right_overlay.request_repaint();
+        }
         let work = tracker::monitor_work_area(row);
         let room = (row.left - work.left).max(work.right - row.right);
         let scale = tracker::compute_adaptive_scale(work, 1.)
@@ -1116,6 +1186,37 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
     });
 
     // 网络请求在独立线程运行。只用预设模式和职业拼接公开统计地址。
+    let model_rt = Arc::clone(&runtime);
+    thread::spawn(move || {
+        use crate::opponent::forecast::Pool;
+        let mut last = None;
+        let mut next = std::time::Instant::now();
+        while !model_rt.stop_flag.load(Ordering::Relaxed) {
+            let (enabled, dir) = {
+                let cfg = model_rt.config.read().unwrap();
+                (cfg.overlay.opponent_forecast, cfg.data_dir.clone())
+            };
+            let key = if enabled {
+                Pool::for_game(&model_rt.snapshot.read().unwrap())
+            } else {
+                None
+            };
+            if key != last || (key.is_some() && std::time::Instant::now() >= next) {
+                if matches!(key, Some(Pool::Arena(..))) && last.is_none() {
+                    let cfg = model_rt.config.read().unwrap().clone();
+                    logwatch::learn_arena_teams(&cfg, &model_rt.card_db);
+                }
+                let model = key
+                    .as_ref()
+                    .map(|k| (k.clone(), k.load(std::path::Path::new(&dir), &model_rt.card_db)));
+                *model_rt.forecast.write().unwrap() = model;
+                last = key;
+                next = std::time::Instant::now() + Duration::from_secs(1800);
+                model_rt.recompute_snapshot_and_advice();
+            }
+            thread::sleep(Duration::from_millis(950));
+        }
+    });
     let picks_rt = Arc::clone(&runtime);
     thread::spawn(move || {
         let mut last = None;

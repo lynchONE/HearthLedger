@@ -11,8 +11,27 @@ fn arena_set(set: &str) -> bool {
     matches!(set, "1994" | "1957" | "1858" | "1892" | "1905" | "1637" | "1941")
 }
 
+fn valid_set(c: &Card, arena: bool, format: &str) -> bool {
+    if c.set.is_empty() {
+        return true;
+    }
+    if arena {
+        arena_set(&c.set)
+    } else if format == "FT_STANDARD" {
+        matches!(
+            c.set.as_str(),
+            "1637" | "1941" | "1946" | "1952" | "1957" | "1980" | "1988" | "1994"
+        )
+    } else {
+        true
+    }
+}
+
 #[derive(Default)]
 pub struct CardPreview {
+    pub impact: Option<std::rc::Rc<super::impact::Impact>>,
+    pub impact_start: usize,
+    pub heading: String,
     pub counter: Option<(bool, usize)>,
     pub card: Option<Card>,
     pub effects: Vec<(String, String)>,
@@ -41,6 +60,9 @@ impl CardPreview {
                 _ => 210.,
             };
         }
+        if self.card.is_none() && self.candidates.is_empty() {
+            return 60. + self.effects.len() as f32 * 69.;
+        }
         if self.card.is_none() && self.candidates.len() <= COLUMNS {
             417.
         } else if self.candidates.is_empty() {
@@ -53,20 +75,38 @@ impl CardPreview {
         if self.counter.is_some() {
             return 268.;
         }
+        if self.card.is_none() && self.candidates.is_empty() {
+            return 310.;
+        }
         if self.card.is_none() {
             724.
         } else if !self.candidates.is_empty() {
             988.
+        } else if self.impact.is_some() {
+            634.
         } else if !self.effects.is_empty() || !self.related.is_empty() {
             540.
         } else {
             264.
         }
     }
+    pub fn can_scroll(&self) -> bool {
+        !self.candidates.is_empty()
+            || self
+                .impact
+                .as_ref()
+                .is_some_and(|a| a.lines() > super::impact::PAGE)
+    }
     pub fn scroll(&mut self, delta: i32) {
         self.wheel += delta;
         let rows = self.wheel / 120;
         self.wheel %= 120;
+        if let Some(impact) = &self.impact {
+            self.impact_start = self
+                .impact_start
+                .saturating_add_signed(-2 * rows as isize)
+                .min(impact.lines().saturating_sub(super::impact::PAGE));
+        }
         let last = self.candidates.len().div_ceil(COLUMNS).saturating_sub(2) * COLUMNS;
         self.start = self
             .start
@@ -104,7 +144,13 @@ fn discover_clause(text: &str) -> &str {
         .unwrap_or("")
 }
 
-fn candidates_for(db: &super::InnerDb, card: &Card, hero: &str, arena: bool) -> (Vec<Card>, String) {
+fn candidates_for(
+    db: &super::InnerDb,
+    card: &Card,
+    hero: &str,
+    arena: bool,
+    format: &str,
+) -> (Vec<Card>, String) {
     let text = card.clean_text().replace(' ', "");
     let clause = discover_clause(&text);
     if clause.is_empty()
@@ -174,7 +220,7 @@ fn candidates_for(db: &super::InnerDb, card: &Card, hero: &str, arena: bool) -> 
         .collectible
         .iter()
         .filter_map(|c| {
-            if (arena && !arena_set(&c.set))
+            if !valid_set(c, arena, format)
                 || c.name == card.name
                 || c.name.is_empty()
                 || (!kind.is_empty() && c.card_type != kind)
@@ -232,6 +278,111 @@ fn candidates_for(db: &super::InnerDb, card: &Card, hero: &str, arena: bool) -> 
 }
 
 impl CardDb {
+    pub fn mode_secrets(&self, class: &str, arena: bool, format: &str) -> Vec<Card> {
+        let db = self.inner.read().unwrap();
+        let mut seen = HashSet::new();
+        db.collectible
+            .iter()
+            .filter(|c| {
+                c.has_mechanic("SECRET")
+                    && c.card_class == class
+                    && valid_set(c, arena, format)
+                    && seen.insert(c.name.clone())
+            })
+            .cloned()
+            .collect()
+    }
+    pub fn opponent_preview(
+        &self,
+        h: &crate::gamestate::OpponentHandCard,
+        hero: &str,
+        arena: bool,
+        format: &str,
+    ) -> CardPreview {
+        let clue = &h.clue;
+        let known = self.get_by_id(&h.known_id).or_else(|| {
+            (!h.known_id.is_empty()).then(|| Card {
+                id: h.known_id.clone(),
+                name: h.known_name.clone(),
+                cost: h.cost,
+                ..Default::default()
+            })
+        });
+        let src = self.get_by_id(&clue.source_id);
+        let mut view = CardPreview {
+            card: known.clone().or_else(|| src.clone()),
+            ..Default::default()
+        };
+        if known.is_none() {
+            if clue.forged {
+                let db = self.inner.read().unwrap();
+                view.candidates = db
+                    .collectible
+                    .iter()
+                    .filter(|c| {
+                        c.matches_class(hero)
+                            && valid_set(c, arena, format)
+                            && (c.has_mechanic("FORGE") || c.text.contains("<b>锻造"))
+                    })
+                    .cloned()
+                    .collect();
+                view.candidates.sort_by_key(|c| c.cost);
+                view.source = "锻造前可选牌 · 按模式和职业推算".into();
+            } else if let Some(card) = &src {
+                if clue.rule.starts_with("发现") {
+                    let db = self.inner.read().unwrap();
+                    (view.candidates, view.source) = candidates_for(&db, card, hero, arena, format);
+                    if !arena && format == "FT_STANDARD" {
+                        view.source = "标准 · 按职业与效果推算".into();
+                    }
+                }
+            }
+        }
+        let status = if known.is_some() {
+            "已知"
+        } else if !view.candidates.is_empty() {
+            "候选"
+        } else if src.is_some() {
+            "来源"
+        } else {
+            "未知"
+        };
+        view.heading = format!("第 {} 张 · {status}", h.zone_pos);
+        if !view.candidates.is_empty() {
+            view.heading.push_str(&format!(" {} 种", view.candidates.len()));
+        }
+        let age = if clue.replaced {
+            "换入".to_owned()
+        } else if h.drawn_turn == 0 {
+            "起手".to_owned()
+        } else {
+            format!("第 {} 回合入手", (h.drawn_turn + 1) / 2)
+        };
+        let origin = if clue.origin.is_empty() {
+            if h.is_created {
+                "衍生牌 · 来源未公开"
+            } else if known.is_some() {
+                &h.known_name
+            } else {
+                "暂无公开来源"
+            }
+        } else {
+            &clue.origin
+        };
+        view.effects.push((age, origin.into()));
+        if !clue.rule.is_empty() {
+            view.effects.push(("效果线索".into(), clue.rule.clone()));
+        }
+        if !clue.changes.is_empty() {
+            view.effects.push(("变化记录".into(), clue.changes.clone()));
+        }
+        if known.is_none() && src.is_some() && view.candidates.is_empty() {
+            view.effects
+                .push(("左侧为来源卡".into(), "实际牌名尚未公开".into()));
+        }
+        view
+    }
+
     pub fn secret_preview(&self, secret: &crate::gamestate::ActiveSecret) -> Option<CardPreview> {
         let mut candidates = self.secrets_for_class(&secret.class_id);
         candidates.retain(|c| secret.possible_names.contains(&c.name));
@@ -240,6 +391,9 @@ impl CardDb {
             return None;
         }
         Some(CardPreview {
+            impact: None,
+            impact_start: 0,
+            heading: String::new(),
             counter: None,
             card: None,
             effects: vec![],
@@ -274,7 +428,7 @@ impl CardDb {
         }
         related.sort_by(|a, b| a.id.cmp(&b.id));
         let (candidates, source) = if discover {
-            candidates_for(&db, &card, hero, arena)
+            candidates_for(&db, &card, hero, arena, "")
         } else {
             Default::default()
         };
@@ -311,6 +465,9 @@ impl CardDb {
             effects.extend(extra);
         }
         CardPreview {
+            impact: None,
+            impact_start: 0,
+            heading: String::new(),
             counter: None,
             card: Some(card),
             effects,
@@ -386,7 +543,17 @@ mod tests {
         rotated.id = "O".into();
         rotated.name = "其他系列".into();
         rotated.set = "1988".into();
-        db.replace_cards(vec![valid, wrong, other, spell, rotated], "test");
+        db.replace_cards(vec![valid, wrong, other, spell, rotated, source.clone()], "test");
+        let mut hand = crate::gamestate::OpponentHandCard::default();
+        hand.zone_pos = 4;
+        hand.clue.source_id = source.id.clone();
+        hand.clue.rule = "发现一张法力值消耗为（2）的随从牌".into();
+        let arena = db.opponent_preview(&hand, "DRUID", true, "FT_WILD");
+        assert_eq!(arena.candidates[0].id, "C");
+        assert!(arena.heading.contains("候选"));
+        let standard = db.opponent_preview(&hand, "DRUID", false, "FT_STANDARD");
+        assert_eq!(standard.candidates[0].id, "O");
+        assert!(hand.known_id.is_empty());
         let view = db.card_preview(source.clone(), "DRUID", true);
         assert_eq!(view.candidates.len(), 1);
         assert_eq!(view.candidates[0].id, "C");

@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 #[derive(Debug, Default)]
 pub struct PowerParser {
     current_target: ParseTarget,
-    in_play_block_entity: Option<i32>,
+    blocks: Vec<i32>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -58,6 +58,7 @@ impl PowerParser {
         self.current_target = ParseTarget::None;
 
         if payload == "CREATE_GAME" {
+            self.blocks.clear();
             tracker.reset_match();
             return true;
         }
@@ -95,12 +96,34 @@ impl PowerParser {
                 if !card_id.is_empty() {
                     ent.card_id = card_id.clone();
                     ent.enrich_from_db(db);
+                    tracker.opponent.reveal(ent);
                 }
                 self.current_target = ParseTarget::Entity(eid);
                 return true;
             }
         }
 
+        if payload.starts_with("CHANGE_ENTITY") {
+            if let Some((eid, id)) = parse_show_entity(payload) {
+                if let Some(e) = tracker.entities.get_mut(&eid) {
+                    e.trace.changed = true;
+                    e.trace.coin = false;
+                    e.trace.adjustments = Default::default();
+                    e.card_id = id;
+                    e.name.clear();
+                    e.card_type.clear();
+                    e.card_class.clear();
+                    e.rarity.clear();
+                    e.text.clear();
+                    e.cost = 0;
+                    e.attack = 0;
+                    e.health = 0;
+                    e.enrich_from_db(db);
+                    self.current_target = ParseTarget::Entity(eid);
+                    return true;
+                }
+            }
+        }
         if payload.starts_with("SHOW_ENTITY") {
             if let Some((eid, card_id)) = parse_show_entity(payload) {
                 let ent = tracker.entities.entry(eid).or_insert_with(|| Entity {
@@ -111,6 +134,7 @@ impl PowerParser {
                 if !card_id.is_empty() {
                     ent.card_id = card_id;
                     ent.enrich_from_db(db);
+                    tracker.opponent.reveal(ent);
                     // 对方出牌的 PLAY 块往往只有实体号，稍后才公开 CardID。
                     if let Some(owner) = tracker.unseen_plays.remove(&eid) {
                         tracker.counts.entry(owner).or_default().play(ent, db);
@@ -123,19 +147,29 @@ impl PowerParser {
 
         if payload.starts_with("HIDE_ENTITY") {
             if let Some(eid) = extract_entity_id(payload) {
-                if let Some(ent) = tracker.entities.get_mut(&eid) {
-                    if let Some((_, zone)) = payload.rsplit_once(" tag=ZONE value=") {
-                        ent.zone = zone.trim().to_string();
-                    }
+                if let Some((_, zone)) = payload.rsplit_once(" tag=ZONE value=") {
+                    apply_entity_tag(eid, "ZONE", zone.trim(), tracker, db, self.effect());
                 }
                 return true;
             }
         }
 
         if payload.starts_with("BLOCK_START") {
+            let actor = payload
+                .split(" Effect")
+                .next()
+                .unwrap_or(payload)
+                .split(" Target=")
+                .next()
+                .unwrap();
+            let effect = if actor.contains("BlockType=POWER ") || actor.contains("BlockType=TRIGGER ") {
+                extract_entity_id(actor).unwrap_or(0)
+            } else {
+                0
+            };
+            self.blocks.push(effect);
             if payload.contains("BlockType=PLAY ") {
                 if let Some(eid) = extract_entity_id(payload) {
-                    self.in_play_block_entity = Some(eid);
                     if let Some(ent) = tracker.entities.get(&eid).cloned() {
                         // 只看动作来源。目标也可能有 zone=HAND，英雄技能同样会产生 PLAY 块。
                         let source = payload
@@ -151,6 +185,7 @@ impl PowerParser {
                             ent.zone == "HAND"
                         };
                         if from_hand && matches!(ent.controller, 1 | 2) && ent.card_type != "HERO_POWER" {
+                            tracker.opponent.play(&ent);
                             if ent.card_id.is_empty() {
                                 tracker.unseen_plays.insert(eid, ent.controller);
                             } else {
@@ -183,11 +218,21 @@ impl PowerParser {
                     }
                 }
             } else if payload.contains("BlockType=ATTACK") {
-                if payload.contains("Target=") {
-                    if let Some(eid) = extract_entity_id(payload) {
-                        if let Some(attacker) = tracker.entities.get(&eid) {
-                            if attacker.controller == tracker.local_player_id {
+                if let Some((src, dst)) = payload.split_once("Target=") {
+                    let attacker = extract_entity_id(src).and_then(|id| tracker.entities.get(&id));
+                    let target = extract_entity_id(dst).and_then(|id| tracker.entities.get(&id));
+                    if let (Some(a), Some(t)) = (attacker, target) {
+                        if a.controller == tracker.local_player_id && t.controller != a.controller {
+                            let hero = t.card_type == "HERO";
+                            let minion = a.card_type == "MINION";
+                            if hero {
                                 tracker.eliminate_secrets_by_event("ATTACK_HERO");
+                            }
+                            if minion {
+                                tracker.eliminate_secrets_by_event("MINION_ATTACK");
+                            }
+                            if !hero {
+                                tracker.eliminate_secrets_by_event("ATTACK_MINION");
                             }
                         }
                     }
@@ -197,7 +242,7 @@ impl PowerParser {
         }
 
         if payload.starts_with("BLOCK_END") {
-            self.in_play_block_entity = None;
+            self.blocks.pop();
             return true;
         }
 
@@ -208,9 +253,14 @@ impl PowerParser {
         false
     }
 
+    fn effect(&self) -> i32 {
+        self.blocks.last().copied().unwrap_or_default()
+    }
     fn parse_game_meta(&self, payload: &str, tracker: &mut GameTracker) -> bool {
         if let Some(rest) = payload.strip_prefix("GameType=") {
             let gt = rest.trim();
+            tracker.opponent.underground = gt == "GT_UNDERGROUND_ARENA";
+            tracker.opponent.ranked = gt == "GT_RANKED";
             match gt {
                 "GT_ARENA" | "GT_UNDERGROUND_ARENA" => {
                     tracker.mode = GameMode::ArenaMatch;
@@ -250,6 +300,7 @@ impl PowerParser {
         }
 
         if let Some(rest) = payload.strip_prefix("FormatType=") {
+            tracker.opponent.format = rest.trim().to_string();
             let ft = match rest.trim() {
                 "FT_STANDARD" => "标准",
                 "FT_WILD" => "狂野",
@@ -294,7 +345,7 @@ impl PowerParser {
         match self.current_target {
             ParseTarget::GameEntity => apply_game_tag(tag, val, tracker),
             ParseTarget::Player(pid) => apply_player_tag(pid, tag, val, tracker),
-            ParseTarget::Entity(eid) => apply_entity_tag(eid, tag, val, tracker, db),
+            ParseTarget::Entity(eid) => apply_entity_tag(eid, tag, val, tracker, db, self.effect()),
             ParseTarget::None => {}
         }
     }
@@ -341,7 +392,7 @@ impl PowerParser {
                 apply_player_tag(pid, tag, val, tracker);
                 return true;
             }
-            apply_entity_tag(num_id, tag, val, tracker, db);
+            apply_entity_tag(num_id, tag, val, tracker, db, self.effect());
             return true;
         }
 
@@ -350,7 +401,7 @@ impl PowerParser {
                 apply_player_tag(pid, tag, val, tracker);
                 return true;
             }
-            apply_entity_tag(eid, tag, val, tracker, db);
+            apply_entity_tag(eid, tag, val, tracker, db, self.effect());
             return true;
         }
 
@@ -403,6 +454,7 @@ fn apply_player_tag(pid: i32, tag: &str, val: &str, tracker: &mut GameTracker) {
         ..Default::default()
     });
     match tag {
+        "FIRST_PLAYER" if val == "1" => tracker.opponent.first_player = pid,
         "HERO_ENTITY" => {
             if let Ok(v) = val.parse::<i32>() {
                 meta.hero_entity_id = v;
@@ -451,7 +503,7 @@ fn apply_player_tag(pid: i32, tag: &str, val: &str, tracker: &mut GameTracker) {
     }
 }
 
-fn apply_entity_tag(eid: i32, tag: &str, val: &str, tracker: &mut GameTracker, db: &CardDb) {
+fn apply_entity_tag(eid: i32, tag: &str, val: &str, tracker: &mut GameTracker, db: &CardDb, effect: i32) {
     let turn = tracker.turn;
     let ent = tracker.entities.entry(eid).or_insert_with(|| Entity {
         id: eid,
@@ -464,21 +516,68 @@ fn apply_entity_tag(eid: i32, tag: &str, val: &str, tracker: &mut GameTracker, d
         "CONTROLLER" => {
             if let Ok(v) = val.parse::<i32>() {
                 ent.controller = v;
+                if ent.zone == "DECK" && turn <= 1 && ent.trace.original_owner == 0 {
+                    ent.trace.original_owner = v;
+                }
             }
         }
         "ZONE" => {
             ent.zone = val.to_string();
-            if prev_zone == "DECK" && val == "HAND" {
-                ent.drawn_turn = if turn <= 1 && !tracker.step.starts_with("MAIN_") {
-                    0
-                } else {
-                    turn
-                };
+            if prev_zone != val {
+                if val == "DECK" {
+                    if prev_zone.is_empty() && turn <= 1 {
+                        ent.trace.original_owner = ent.controller;
+                    }
+                    if !prev_zone.is_empty() && ent.controller != tracker.local_player_id {
+                        // 洗回牌库后不能再把已知牌名挂到某次暗抽上。
+                        ent.card_id.clear();
+                        ent.name.clear();
+                        ent.trace = crate::opponent::Trace {
+                            original_owner: ent.trace.original_owner,
+                            generated: ent.trace.generated || ent.created_by > 0 || ent.trace.copy > 0,
+                            ..Default::default()
+                        };
+                        ent.created_by = 0;
+                    }
+                    ent.trace.affected = 0;
+                }
+                if val == "HAND" {
+                    let opening = turn <= 1 && !tracker.step.starts_with("MAIN_");
+                    ent.drawn_turn = if opening { 0 } else { turn };
+                    let t = &mut ent.trace;
+                    t.replaced = opening && tracker.step == "BEGIN_MULLIGAN" && prev_zone == "DECK";
+                    t.returned = matches!(prev_zone.as_str(), "PLAY" | "GRAVEYARD");
+                    t.from_deck = prev_zone == "DECK";
+                    t.from = if opening {
+                        0
+                    } else if t.affected > 0 {
+                        t.affected
+                    } else {
+                        effect
+                    };
+                    t.generated |= !opening && !t.returned && !t.from_deck && t.from > 0;
+                    t.affected = 0;
+                    t.adjustments = Default::default();
+                } else if prev_zone == "HAND" {
+                    ent.trace.affected = 0;
+                }
             }
         }
         "ZONE_POSITION" => {
             if let Ok(v) = val.parse::<i32>() {
                 ent.zone_pos = v;
+                if v == 5
+                    && tracker.turn <= 1
+                    && tracker.step.is_empty()
+                    && ent.zone == "HAND"
+                    && !ent.trace.from_deck
+                    && tracker.opponent.first_player > 0
+                    && ent.controller > 0
+                    && ent.controller != tracker.opponent.first_player
+                    && ent.card_id.is_empty()
+                {
+                    ent.trace.coin = true;
+                }
             }
         }
         "CARDTYPE" => ent.card_type = val.to_string(),
@@ -522,6 +621,9 @@ fn apply_entity_tag(eid: i32, tag: &str, val: &str, tracker: &mut GameTracker, d
         "POISONOUS" => ent.poisonous = val == "1",
         "REBORN" => ent.reborn = val == "1",
         "STEALTH" => ent.stealth = val == "1",
+        "IMMUNE" | "CANT_BE_DAMAGED" => ent.immune = val == "1",
+        "ELUSIVE" | "CANT_BE_TARGETED_BY_SPELLS" => ent.elusive = val == "1",
+        "CANT_BE_TARGETED_BY_BATTLECRIES" => ent.untargetable = val == "1",
         "DORMANT" => ent.dormant = val != "0",
         "FROZEN" => ent.frozen = val == "1",
         "EXHAUSTED" => ent.exhausted = val == "1",
@@ -545,14 +647,27 @@ fn apply_entity_tag(eid: i32, tag: &str, val: &str, tracker: &mut GameTracker, d
         "BATTLECRY" => ent.battlecry = val == "1",
         "DEATHRATTLE" => ent.deathrattle = val == "1",
         "SECRET" => ent.secret = val == "1",
-        "CREATOR" => {
+        "COPIED_FROM_ENTITY_ID" => ent.trace.copy = val.parse().unwrap_or_default(),
+        "LAST_AFFECTED_BY" => ent.trace.affected = val.parse().unwrap_or_default(),
+        "FORGED" => ent.trace.forged = val != "0",
+        "CREATOR" | "DISPLAYED_CREATOR" => {
             if let Ok(v) = val.parse::<i32>() {
-                ent.created_by = v;
+                if v > 0 {
+                    ent.created_by = v;
+                    ent.trace.generated = true;
+                }
             }
         }
         _ => {}
     }
 
+    if ent.zone == "HAND" {
+        if let Some(i) = ["COST", "ATK", "HEALTH"].iter().position(|k| *k == tag) {
+            if let Ok(v) = val.parse() {
+                ent.trace.adjustments[i] = Some(v);
+            }
+        }
+    }
     // 明牌从牌库进入起手时确认视角。此后揭示对方牌库或手牌不能切换视角。
     if !tracker.local_hand_confirmed
         && tag == "ZONE"

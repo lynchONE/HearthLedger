@@ -3,6 +3,28 @@ use crate::carddb::CardDb;
 use crate::gamestate::{GameTracker, OpponentHandCard};
 use std::path::Path;
 #[test]
+fn prediction_fold_is_independent_and_badges_fit() {
+    let mut snap = GameSnapshot::default();
+    snap.mode = GameMode::ArenaMatch;
+    snap.opponent.forecast.title = "可能携带".into();
+    snap.opponent.forecast.rows = vec![DeckCardView::from(&crate::gamestate::Entity::default()); 30];
+    let mut panel = Panel::default();
+    let (visible, _) = panel.layout(&snap, true, 500.);
+    assert_eq!(visible[0], 6);
+    panel.folded[3] = true;
+    assert_eq!(panel.rows(&snap, true), [0, 0, 1]);
+    assert!(!panel.folded[0]);
+    for n in 1..=12 {
+        let mut end = 0.;
+        for i in 0..n {
+            let rect = opponent_bounds(300., i, n);
+            assert!(rect.left >= end && rect.right <= 300. && rect.top >= 0. && rect.bottom <= 90.);
+            end = rect.right;
+        }
+    }
+}
+
+#[test]
 fn long_lists_keep_all_sections_and_reach_last_row() {
     let db = CardDb::new(Path::new("target/test-fixtures"));
     let mut tr = GameTracker::new(vec![]);
@@ -66,10 +88,28 @@ fn tracker_images() {
             is_created: i == 4,
             known_name: String::new(),
             known_id: String::new(),
+            clue: Default::default(),
             cost: 0,
         })
         .collect();
     s.turn = 19;
+    s.step = "MAIN_ACTION".into();
+    s.opp_hand[1].clue.replaced = true;
+    s.opp_hand[2].known_id = "GAME_005".into();
+    s.opp_hand[3].clue.rule = "抽一张野兽牌".into();
+    s.opp_hand[5].clue.returned = true;
+    s.opp_hand[5].known_id = "CS2_033".into();
+    s.opp_hand[6].clue = crate::opponent::Clue {
+        source_id: "BE_114".into(),
+        origin: "生成 · 暗影塑形".into(),
+        rule: "拼装一张随从牌".into(),
+        changes: "来源效果减 2 费".into(),
+        ..Default::default()
+    };
+    s.opp_hand[8].clue.forged = true;
+    let clue = db.opponent_preview(&s.opp_hand[6], "HUNTER", true, "FT_WILD");
+    let model = crate::opponent::forecast::Pool::Arena(false, "HUNTER".into()).load(path, &db);
+    s.opponent.forecast = model.predict(&[], &db);
     s.opp_name = "对手".into();
     s.my_deck_name = "奥术法师".into();
     let mut draft = GameTracker::new(vec![]);
@@ -164,7 +204,45 @@ fn tracker_images() {
         .candidates
         .iter()
         .all(|c| s.opp_secrets[0].possible_names.contains(&c.name)));
+    let mut warrior = s.clone();
+    warrior.my_class = "WARRIOR".into();
+    warrior.my_class_cn = "战士".into();
+    warrior.my_deck_name = "战士 · 竞技场".into();
+    let make = |id, cid: &str| {
+        let mut e = crate::gamestate::Entity {
+            id,
+            card_id: cid.into(),
+            zone_pos: id,
+            ..Default::default()
+        };
+        e.enrich_from_db(&db);
+        e
+    };
+    warrior.my_hand = vec![
+        make(1, "WW_346"),
+        make(2, "TTN_468"),
+        make(3, "TTN_753"),
+        make(4, "WW_433"),
+    ];
+    warrior.my_deck_remaining = [
+        "WW_001", "DEEP_008", "WW_334", "WW_380", "TTN_753", "TTN_467", "TIME_715",
+    ]
+    .into_iter()
+    .map(|id| DeckCardView::from(&make(8, id)))
+    .collect();
+    warrior.my_deck_count = 7;
+    for v in &mut warrior.my_deck_remaining {
+        v.draw_prob_pct = 100. / 7.;
+    }
+    let mut linked = db.card_preview(db.get_by_id("TTN_468").unwrap(), "WARRIOR", true);
+    linked.impact = Some(std::rc::Rc::new(db.impact(&warrior, 2).unwrap()));
+    assert_eq!(linked.impact.as_ref().unwrap().groups[0].hits.len(), 1);
+    assert_eq!(linked.impact.as_ref().unwrap().groups[1].hits.len(), 4);
     for (name, snap, left) in [
+        ("linked", &warrior, false),
+        ("linked-rows", &warrior, false),
+        ("badges", &s, false),
+        ("clue", &s, false),
         ("icons", &s, false),
         ("opening", &opening, false),
         ("second", &back, false),
@@ -177,8 +255,14 @@ fn tracker_images() {
         ("secrets", &s, false),
     ] {
         let mut panel = Panel::default();
-        let preview = name == "secrets";
+        if name == "linked-rows" {
+            panel.impact = linked.impact.clone();
+        }
+        let preview = matches!(name, "secrets" | "clue" | "linked");
         let (w, h) = match name {
+            "badges" => (372., 90.),
+            "clue" => (clue.width(), clue.height()),
+            "linked" => (linked.width(), linked.height()),
             "icons" => (310., HEAD + stats::height(&s, false)),
             "opening" => (1134., 48.),
             "second" => (1218., 48.),
@@ -227,6 +311,9 @@ fn tracker_images() {
                     rt.EndDraw(None, None).unwrap();
                 }
                 assert_eq!(hits.len(), 7);
+            } else if name == "badges" {
+                render_badges(&rt, &res, &mut tiles, snap, &tips, w, h).unwrap();
+                assert_eq!(hits.len(), 10);
             } else if snap.opening_count() > 0 {
                 render_badges(
                     &rt,
@@ -243,19 +330,42 @@ fn tracker_images() {
                 counter_detail(&rt, &res, snap, false, if name == "school" { 1 } else { 4 }, w, h).unwrap();
                 break;
             } else if preview {
-                render_card_preview(&rt, &res, &mut tiles, &secret, w, h, false).unwrap();
+                render_card_preview(
+                    &rt,
+                    &res,
+                    &mut tiles,
+                    if name == "linked" {
+                        &linked
+                    } else if name == "clue" {
+                        &clue
+                    } else {
+                        &secret
+                    },
+                    w,
+                    h,
+                    false,
+                )
+                .unwrap();
             } else {
                 render(&rt, &res, &mut tiles, snap, w, h, left).unwrap();
             }
             std::thread::sleep(std::time::Duration::from_millis(350));
         }
-        if !preview && !matches!(name, "icons" | "opening" | "second" | "cthun" | "school") {
+        if !preview
+            && !matches!(
+                name,
+                "badges" | "icons" | "opening" | "second" | "cthun" | "school"
+            )
+        {
             assert!(!hits.is_empty());
             let top = panel.regions[0].top;
             assert!(panel.interact(top + 5., 0));
             assert!(panel.folded[0]);
             assert!(panel.interact(top + 5., 0));
             assert!(!panel.folded[0]);
+        }
+        if name == "linked-rows" {
+            assert!(hits.iter().any(|h| h.id == "hand:2:TTN_468"));
         }
         if name == "compact" {
             assert!(panel.interact(panel.regions[0].top + BAR + 1., -120));
@@ -339,4 +449,74 @@ fn opening_replay() {
         }
     }
     assert!(finished > 0);
+}
+
+#[test]
+#[ignore = "对战日志回放，验证战吼按真实手牌、场上位置和剩余牌库联动"]
+fn impact_replay() {
+    use crate::carddb::impact::Zone;
+    use std::io::BufRead;
+    let path = std::env::var("HEARTHLEDGER_REPLAY_POWER").unwrap();
+    let db = CardDb::new(Path::new("target/release/data"));
+    let mut parser = crate::parser::power::PowerParser::new();
+    let mut tr = GameTracker::new(vec![]);
+    let dir = Path::new(&path).parent().unwrap();
+    let decks = std::fs::read_to_string(dir.join("Decks.log")).unwrap();
+    let mut codes = decks.lines().peekable();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut checks = 0;
+    for line in std::io::BufReader::new(std::fs::File::open(path).unwrap())
+        .lines()
+        .map_while(Result::ok)
+    {
+        if line.contains("GameState.DebugPrintPower() - CREATE_GAME") {
+            let stamp = line.split_whitespace().nth(1);
+            while let Some(entry) = codes.next_if(|l| l.split_whitespace().nth(1) <= stamp) {
+                crate::parser::arena::parse_decks_log_line(entry, &mut tr, &db);
+            }
+        }
+        if !parser.parse_line(&line, &mut tr, &db) || !line.contains("tag=STEP value=MAIN_ACTION") {
+            continue;
+        }
+        let snap = tr.snapshot(&db);
+        for e in &snap.my_hand {
+            let Some(a) = db.impact(&snap, e.id) else {
+                continue;
+            };
+            assert!(!a.matches(Zone::Hand, e.id, &e.card_id));
+            seen.insert(e.name.clone());
+            for t in a.groups.iter().flat_map(|g| &g.hits) {
+                let ok = match t.zone {
+                    Zone::Hand => snap
+                        .my_hand
+                        .iter()
+                        .any(|h| h.id == t.entity && h.zone_pos == t.position),
+                    Zone::Deck => snap
+                        .my_deck_remaining
+                        .iter()
+                        .any(|d| d.card_id == t.card_id && d.remaining == t.count && d.remaining > 0),
+                    Zone::Played => snap.my_played_cards.iter().any(|p| p.card_id == t.card_id),
+                    Zone::Friend | Zone::Enemy => {
+                        let side = if t.zone == Zone::Friend {
+                            &snap.my_board
+                        } else {
+                            &snap.opp_board
+                        };
+                        let m = side.iter().find(|m| m.id == t.entity).unwrap();
+                        if e.card_id == "YOG_501" || e.card_id == "DEEP_019" {
+                            assert!(m.damage > 0);
+                        }
+                        if e.card_id == "WW_346" {
+                            assert_eq!(t.zone, Zone::Enemy);
+                        }
+                        !m.dormant && m.zone_pos == t.position
+                    }
+                };
+                assert!(ok);
+                checks += 1;
+            }
+        }
+    }
+    eprintln!("impact replay {checks} matches {seen:?}");
+    assert!(checks > 0);
 }

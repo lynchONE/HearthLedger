@@ -391,6 +391,12 @@ fn dispatch_action(rt: &Arc<SharedRuntime>, body: &Value) -> Value {
                 if let Some(v) = body["hover_preview"].as_bool() {
                     cfg.overlay.hover_preview = v;
                 }
+                if let Some(v) = body["opponent_badges"].as_bool() {
+                    cfg.overlay.opponent_badges = v;
+                }
+                if let Some(v) = body["opponent_forecast"].as_bool() {
+                    cfg.overlay.opponent_forecast = v;
+                }
                 if let Some(v) = body["show_mulligan"].as_bool() {
                     cfg.overlay.show_mulligan = v;
                 }

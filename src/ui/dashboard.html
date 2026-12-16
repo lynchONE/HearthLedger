@@ -657,6 +657,14 @@
             <label class="switch"><input type="checkbox" id="ovHover" onchange="doAction({action:'save_overlay',hover_preview:this.checked})"/><span class="slider"></span></label>
           </div>
           <div class="form-row">
+            <div><div class="form-label">对手手牌标记</div><div class="form-hint">顶部显示入手回合与线索。起为起手，换为换入，回为回手。悬停查看来源与候选。</div></div>
+            <label class="switch"><input type="checkbox" id="ovOpponent" onchange="doAction({action:'save_overlay',opponent_badges:this.checked})"/><span class="slider"></span></label>
+          </div>
+          <div class="form-row">
+            <div><div class="form-label">对手套牌推测</div><div class="form-hint">下载 Firestone 公开汇总，在本机匹配。竞技场显示团队与职业选取率，标准和狂野天梯显示匹配样本中仍有该牌的占比。百分比不代表手牌概率。</div></div>
+            <label class="switch"><input type="checkbox" id="ovForecast" onchange="doAction({action:'save_overlay',opponent_forecast:this.checked})"/><span class="slider"></span></label>
+          </div>
+          <div class="form-row">
             <div><div class="form-label">起手留牌建议</div><div class="form-hint">竞技场和传统对战换牌时，在每张牌下显示留换建议和理由。确认后自动收起。</div></div>
             <label class="switch"><input type="checkbox" id="ovMulligan" onchange="doAction({action:'save_overlay',show_mulligan:this.checked})"/><span class="slider"></span></label>
           </div>
@@ -1002,6 +1010,8 @@ function renderState(st) {
   document.getElementById('ovEnabled').checked = ov.enabled;
   document.getElementById('ovBackground').checked = !!ov.show_in_background;
   document.getElementById('ovHover').checked = !!ov.hover_preview;
+  document.getElementById('ovOpponent').checked = !!ov.opponent_badges;
+  document.getElementById('ovForecast').checked = !!ov.opponent_forecast;
   document.getElementById('ovMulligan').checked = !!ov.show_mulligan;
   document.getElementById('ovAutoArena').checked = !!ov.auto_arena;
   document.getElementById('ovShowLeft').checked = ov.show_left;

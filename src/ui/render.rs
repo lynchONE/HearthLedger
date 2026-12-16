@@ -43,6 +43,7 @@ pub struct D2dResources {
 
 /// 单个悬浮窗持有的 GPU 卡牌原画位图缓存与异步触发器
 pub mod decks;
+mod impact;
 pub struct TileRenderer<'a> {
     pub bitmaps: &'a mut HashMap<String, ID2D1Bitmap>,
     pub cache: &'a Arc<TileCache>,
@@ -927,6 +928,23 @@ pub fn render_right_overlay(
 }
 
 // 与原生窗口区域共用坐标，三张卡之间保留可直接操作的游戏画面。
+pub fn opponent_bounds(width: f32, slot: usize, n: usize) -> D2D_RECT_F {
+    let cell = width / n.max(1) as f32;
+    let center = cell * (slot as f32 + 0.5);
+    let offset = 2. * (slot as f32 + 0.5) / n.max(1) as f32 - 1.;
+    let y = if n < 4 {
+        42.
+    } else {
+        44. - 42. * (offset - 0.07).powi(2)
+    };
+    let half = ((cell - 3.) * 0.5).clamp(5., 17.);
+    D2D_RECT_F {
+        left: center - half,
+        right: center + half,
+        top: y.max(0.),
+        bottom: y.max(0.) + 42.,
+    }
+}
 pub fn badge_bounds(width: f32, slot: usize, opening: usize) -> (f32, f32) {
     let cell = width / opening.max(3) as f32;
     let w = if opening == 0 {
@@ -1079,6 +1097,69 @@ pub fn render_badges(
     let count = snap.opening_count();
     if snap.mode == GameMode::ArenaDraft {
         draw_rates(rt, res, tiles, snap, advice, width, height);
+    } else if snap.opponent_slots() > 0 {
+        for (i, c) in snap.opp_hand.iter().enumerate() {
+            let r = opponent_bounds(width, i, snap.opp_hand.len());
+            let col = decks::clue_color(c);
+            let w = r.right - r.left;
+            fill_round_rect(rt, r.left, r.top, w, 42., 9., rgba(30, 27, 39, 1.));
+            stroke_round_rect(rt, r.left + 0.7, r.top + 0.7, w - 1.4, 40.6, 9., 1.3, col);
+            draw_text(
+                rt,
+                &res.font_center_bold,
+                &c.age(),
+                r.left,
+                r.top + 2.,
+                w,
+                18.,
+                rgba(255, 243, 214, 1.),
+            );
+            let art = if c.known_id.is_empty() || c.is_coin {
+                None
+            } else {
+                get_card_tile_bitmap(rt, tiles, &c.known_id)
+            };
+            if let Some(bmp) = art {
+                let size = unsafe { bmp.GetSize() };
+                let bw = (size.height * (w - 6.) / 17.).min(size.width);
+                let src = D2D_RECT_F {
+                    left: (size.width - bw) / 2.,
+                    right: (size.width + bw) / 2.,
+                    top: 0.,
+                    bottom: size.height,
+                };
+                let dst = D2D_RECT_F {
+                    left: r.left + 3.,
+                    right: r.right - 3.,
+                    top: r.top + 20.,
+                    bottom: r.bottom - 5.,
+                };
+                unsafe {
+                    rt.DrawBitmap(
+                        bmp,
+                        Some(&dst),
+                        1.,
+                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                        Some(&src),
+                    );
+                }
+            } else {
+                draw_text(
+                    rt,
+                    &res.font_center_bold,
+                    c.symbol(),
+                    r.left,
+                    r.top + 20.,
+                    w,
+                    19.,
+                    col,
+                );
+            }
+            tiles.hits.push(CardHit {
+                id: c.hover_id(),
+                rect: r,
+            });
+        }
     } else if count > 0 && advice.mulligan_tips.len() == count {
         for (slot, tip) in advice.mulligan_tips.iter().enumerate() {
             let (x, w) = badge_bounds(width, slot, count);
@@ -1235,9 +1316,13 @@ pub fn render_card_preview(
     let gold = rgba(255, 211, 122, 1.);
     let cream = rgba(250, 236, 210, 1.);
     let muted = rgba(211, 186, 160, 1.);
-    if body > 80. {
+    if let Some(linked) = view.impact.as_ref().filter(|_| view.candidates.is_empty()) {
+        impact::draw(rt, res, images, linked, view.impact_start, x, 0., body, full_h);
+    } else if body > 80. {
         let discover = !view.candidates.is_empty();
-        let title = if view.card.is_none() {
+        let title = if !view.heading.is_empty() {
+            view.heading.clone()
+        } else if view.card.is_none() {
             format!("对手奥秘候选  ·  {} 种", view.candidates.len())
         } else if discover {
             format!("可能发现  ·  {} 种", view.candidates.len())
@@ -1351,8 +1436,21 @@ pub fn render_card_preview(
                     }
                 }
             }
+            if let Some(linked) = &view.impact {
+                impact::draw(
+                    rt,
+                    res,
+                    images,
+                    linked,
+                    view.impact_start,
+                    14.,
+                    400.,
+                    236.,
+                    full_h - 400.,
+                );
+            }
             let mut y = 409.;
-            for (heading, desc) in &view.effects {
+            for (heading, desc) in view.effects.iter().filter(|_| view.impact.is_none()) {
                 if y + 60. > full_h {
                     break;
                 }
@@ -1402,6 +1500,13 @@ pub fn render_card_preview(
                 28.,
                 gold,
             );
+        } else if !view.heading.is_empty() {
+            let mut y = 46.;
+            for (heading, desc) in &view.effects {
+                draw_text(rt, &res.font_card, heading, x, y, body, 22., gold);
+                draw_text(rt, &res.font_body_wrap, desc, x, y + 23., body, 43., cream);
+                y += 69.;
+            }
         } else if let Some(card) = &view.card {
             let mut y = 48.;
             let head = card.clean_text();

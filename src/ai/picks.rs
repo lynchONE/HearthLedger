@@ -163,6 +163,19 @@ impl PickStats {
             cached,
         }
     }
+    pub fn popular(&self, db: &crate::carddb::CardDb) -> Vec<(Card, f32)> {
+        let Some(feed) = self.hero.as_ref().filter(|f| f.recent()) else {
+            return vec![];
+        };
+        let mut list: Vec<_> = feed
+            .rows
+            .iter()
+            .filter(|(_, n)| n.offered >= 30 && n.picked > 0)
+            .filter_map(|(id, n)| db.get_by_id(id).map(|c| (c, n.percent())))
+            .collect();
+        list.sort_by(|(a, x), (b, y)| y.total_cmp(x).then(a.id.cmp(&b.id)));
+        list
+    }
     pub fn summary(&self) -> String {
         let mode = if self.underground {
             "地下竞技场"

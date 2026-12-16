@@ -1,5 +1,6 @@
 pub mod builtin;
 mod client;
+pub mod impact;
 pub mod official;
 pub mod preview;
 pub mod tiles;

@@ -10,8 +10,9 @@ const PAD: f32 = 5.;
 
 #[derive(Default)]
 pub struct Panel {
-    folded: [bool; 3],
-    start: [usize; 3],
+    pub impact: Option<std::rc::Rc<crate::carddb::impact::Impact>>,
+    folded: [bool; 4],
+    start: [usize; 4],
     regions: Vec<Region>,
     context: Option<(GameMode, bool)>,
 }
@@ -58,7 +59,7 @@ impl Panel {
     }
     fn rows(&self, s: &GameSnapshot, left: bool) -> [usize; 3] {
         let len = if left {
-            [0, 0, s.opp_played_cards.len().max(1)]
+            [s.opponent.forecast.rows.len(), 0, s.opp_played_cards.len().max(1)]
         } else if s.mode == GameMode::ArenaDraft {
             [s.my_deck_remaining.len().max(1), 0, 0]
         } else {
@@ -68,13 +69,24 @@ impl Panel {
                 s.my_played_cards.len().max(1),
             ]
         };
-        std::array::from_fn(|i| if self.folded[i] { 0 } else { len[i] })
+        std::array::from_fn(|i| {
+            if self.folded[if left && i == 0 { 3 } else { i }] {
+                0
+            } else {
+                len[i]
+            }
+        })
     }
     fn fixed(&self, s: &GameSnapshot, left: bool) -> f32 {
         HEAD + PAD
             + stats::height(s, left)
             + if left {
                 BAR * 2.
+                    + if s.opponent.forecast.title.is_empty() {
+                        0.
+                    } else {
+                        BAR + if self.folded[3] { 0. } else { 20. }
+                    }
                     + if self.folded[0] { 0. } else { 48. }
                     + if s.opp_secrets.is_empty() {
                         0.
@@ -96,12 +108,19 @@ impl Panel {
             }
     }
     pub fn ideal_height(&self, s: &GameSnapshot, left: bool) -> f32 {
-        self.fixed(s, left) + STEP * self.rows(s, left).iter().sum::<usize>() as f32
+        let mut rows = self.rows(s, left);
+        if left {
+            rows[0] = rows[0].min(6);
+        }
+        self.fixed(s, left) + STEP * rows.iter().sum::<usize>() as f32
     }
     fn layout(&self, s: &GameSnapshot, left: bool, h: f32) -> ([usize; 3], f32) {
         let rows = self.rows(s, left);
         let avail = (h - self.fixed(s, left)).max(1.);
         let mut visible = rows;
+        if left {
+            visible[0] = visible[0].min(6);
+        }
         let max = ((avail / MIN_STEP) as usize).max(rows.iter().filter(|&&n| n > 0).count());
         while visible.iter().sum::<usize>() > max {
             let idx = (0..3).max_by_key(|&i| visible[i]).unwrap();
@@ -356,6 +375,17 @@ fn curve(rt: &ID2D1RenderTarget, res: &D2dResources, s: &GameSnapshot, w: f32, y
         );
     }
 }
+pub(super) fn clue_color(c: &crate::gamestate::OpponentHandCard) -> D2D1_COLOR_F {
+    if !c.known_id.is_empty() {
+        rgba(126, 236, 193, 1.)
+    } else if c.is_coin || !c.clue.rule.is_empty() || c.clue.forged {
+        gold()
+    } else if c.is_created {
+        rgba(224, 165, 255, 1.)
+    } else {
+        rgba(158, 198, 250, 1.)
+    }
+}
 fn hand(
     rt: &ID2D1RenderTarget,
     res: &D2dResources,
@@ -382,15 +412,7 @@ fn hand(
             );
             continue;
         };
-        let col = if c.is_coin {
-            gold()
-        } else if c.is_created {
-            rgba(218, 155, 255, 1.)
-        } else if !c.known_name.is_empty() {
-            rgba(132, 222, 203, 1.)
-        } else {
-            rgba(154, 184, 234, 1.)
-        };
+        let col = clue_color(c);
         let bg = if c.is_created {
             rgba(99, 62, 126, 1.)
         } else if c.is_coin {
@@ -400,31 +422,17 @@ fn hand(
         };
         fill_grad_round_rect(rt, x, y + 5., cw, 36., 3., bg, rgba(30, 24, 40, 1.), false);
         stroke_round_rect(rt, x + 0.5, y + 5.5, cw - 1., 35., 3., 1., col);
-        let mark = if c.is_coin {
-            "币".into()
-        } else if c.drawn_turn <= 0 {
-            "起".into()
-        } else {
-            format!("{}", (c.drawn_turn + 1) / 2)
-        };
-        draw_text_shadow(rt, &res.font_center_bold, &mark, x, y + 4., cw, 30., cream());
-        let mid = x + cw * 0.5;
-        if c.is_created {
-            draw_text(rt, &res.font_center_bold, "✦", x, y + 23., cw, 16., col);
-        } else {
-            line(rt, (mid - 4., y + 32.), (mid + 4., y + 32.), 1.4, col);
-        }
-        if !c.known_id.is_empty() {
-            tiles.hits.push(CardHit {
-                id: c.known_id.clone(),
-                rect: D2D_RECT_F {
-                    left: x,
-                    top: y + 5.,
-                    right: x + cw,
-                    bottom: y + 41.,
-                },
-            });
-        }
+        draw_text_shadow(rt, &res.font_center_bold, &c.age(), x, y + 5., cw, 18., cream());
+        draw_text(rt, &res.font_center_bold, c.symbol(), x, y + 22., cw, 18., col);
+        tiles.hits.push(CardHit {
+            id: c.hover_id(),
+            rect: D2D_RECT_F {
+                left: x,
+                top: y + 5.,
+                right: x + cw,
+                bottom: y + 41.,
+            },
+        });
     }
 }
 
@@ -529,14 +537,16 @@ pub(super) fn row(
         rgba(247, 252, 255, 1.),
     );
     let count = if prob { card.remaining } else { card.total };
-    let badge = if count == 0 {
+    let badge = if card.created && count > 1 {
+        format!("✦{count}")
+    } else if card.created {
+        "✦".into()
+    } else if count == 0 {
         "?".into()
     } else if count > 1 {
         count.to_string()
     } else if card.rarity.eq_ignore_ascii_case("LEGENDARY") {
         "★".into()
-    } else if card.created {
-        "✦".into()
     } else {
         String::new()
     };
@@ -572,7 +582,13 @@ pub(super) fn row(
         draw_text(
             rt,
             &res.font_right,
-            &format!("{:.0}%", card.draw_prob_pct),
+            &if card.draw_prob_pct > 0. && card.draw_prob_pct < 1. {
+                "<1%".into()
+            } else if card.draw_prob_pct > 99. && card.draw_prob_pct < 100. {
+                ">99%".into()
+            } else {
+                format!("{:.0}%", card.draw_prob_pct)
+            },
             end,
             y,
             prob_w - 5.,
@@ -740,22 +756,27 @@ pub(super) fn render(
         0
     };
     for i in 0..3 {
-        if (left && i != 2) || (draft && i != 0) {
+        let prediction = left && i == 0;
+        let slot = if prediction { 3 } else { i };
+        let forecast = &s.opponent.forecast;
+        if (left && i == 1) || (prediction && forecast.title.is_empty()) || (draft && i != 0) {
             continue;
         }
         let cards = match i {
+            0 if prediction => &forecast.rows,
             0 => &s.my_deck_remaining,
             1 => &hand_cards,
             _ if left => &s.opp_played_cards,
             _ => &s.my_played_cards,
         };
         let count = match i {
-            0 if draft => cards.len() as i32,
+            0 if draft || prediction => cards.len() as i32,
             0 => s.my_deck_count,
             1 => cards.len() as i32,
             _ => cards.iter().map(|c| c.total).sum(),
         };
         let (title, desc, accent) = match i {
+            0 if prediction => (forecast.title.as_str(), "仅供参考", gold()),
             0 if draft => (
                 "卡牌种类",
                 if s.arena_draft.counts_pending() {
@@ -769,33 +790,51 @@ pub(super) fn render(
             ),
             0 => ("剩余卡牌", "单抽概率", rgba(152, 207, 255, 1.)),
             1 => ("手牌", "从左到右", rgba(125, 224, 195, 1.)),
-            _ if left => ("已见卡牌", "按费用", gold()),
+            _ if left => ("已打出", "✦ 衍生", gold()),
             _ => ("已打出", "最近优先", gold()),
         };
         let limit = rows[i].saturating_sub(visible[i]);
-        let start = tiles.panel.start[i].min(limit);
-        tiles.panel.start[i] = start;
+        let start = tiles.panel.start[slot].min(limit);
+        tiles.panel.start[slot] = start;
         let hint = if limit > 0 {
             format!("{}–{} / {} ↕", start + 1, start + visible[i], rows[i])
         } else {
             desc.into()
+        };
+        let extra = if prediction && !tiles.panel.folded[slot] {
+            20.
+        } else {
+            0.
         };
         let body = step * visible[i] as f32;
         bar(
             rt,
             res,
             tiles.panel,
-            i,
+            slot,
             y,
             w,
             title,
             count,
             &hint,
             accent,
-            body,
+            body + extra,
             limit,
         );
         y += BAR;
+        if extra > 0. {
+            draw_text(
+                rt,
+                &res.font_small,
+                &shorten(&forecast.detail, ((w - 24.) / 10.) as usize),
+                12.,
+                y,
+                w - 24.,
+                extra,
+                muted(),
+            );
+            y += extra;
+        }
         for j in start..start + visible[i] {
             if let Some(card) = cards.get(j) {
                 let mut adjusted;
@@ -815,8 +854,45 @@ pub(super) fn render(
                     w - PAD * 2.,
                     step - 1.,
                     card,
-                    i == 0 && !draft,
+                    i == 0 && !draft && (!prediction || card.draw_prob_pct > 0.),
                 );
+                if !left && !draft {
+                    use crate::carddb::impact::Zone;
+                    let zone = [Zone::Deck, Zone::Hand, Zone::Played][i];
+                    let eid = if i == 1 { s.my_hand[j].id } else { 0 };
+                    if i == 1 {
+                        if let Some(hit) = tiles.hits.last_mut() {
+                            hit.id = format!("hand:{eid}:{}", card.card_id);
+                        }
+                    }
+                    if let Some(impact) = &tiles.panel.impact {
+                        let source = i == 1 && eid == impact.source;
+                        if source || impact.matches(zone, eid, &card.card_id) {
+                            let color = if source { gold() } else { rgba(88, 245, 192, 1.) };
+                            let h = step - 1.;
+                            fill_round_rect(
+                                rt,
+                                PAD,
+                                y,
+                                w - PAD * 2.,
+                                h,
+                                2.,
+                                D2D1_COLOR_F { a: 0.12, ..color },
+                            );
+                            stroke_round_rect(
+                                rt,
+                                PAD + 0.8,
+                                y + 0.8,
+                                w - PAD * 2. - 1.6,
+                                h - 1.6,
+                                2.,
+                                1.5,
+                                color,
+                            );
+                            fill_round_rect(rt, PAD, y, 4., h, 0., color);
+                        }
+                    }
+                }
             } else {
                 let msg = if unknown > 0 && i == 0 {
                     format!("还有 {unknown} 张未识别")

@@ -57,6 +57,9 @@ pub fn cache_verified_draft(dir: &str, d: &ArenaDraftState, actual: &[crate::car
     if d.deck_id.is_empty() || dir.is_empty() {
         return;
     }
+    if !d.team_clicks.is_empty() {
+        crate::opponent::forecast::remember(Path::new(dir), &d.hero_class, actual);
+    }
     let path = Path::new(dir).join("arena-verified.json");
     let mut logged = d.logged_ids();
     if let Some(old) = fs::read(&path)
@@ -436,6 +439,97 @@ impl ArenaDeckCodes {
     }
 }
 
+/// 同一套牌的完整代码扣掉 26 次普通选牌，剩下的四张里必须有且仅有一张点选过的传说。
+/// 只读近期 Arena.log、Decks.log，不把缺失的普通选择当作团队牌。
+pub fn learn_arena_teams(cfg: &AppConfig, db: &CardDb) {
+    let Some(dir) = find_latest_session_dir(cfg) else {
+        return;
+    };
+    learn_from_sessions(&dir, Path::new(&cfg.data_dir), db);
+}
+fn learn_from_sessions(dir: &Path, root: &Path, db: &CardDb) {
+    let mut sessions = ArenaDeckCodes::previous_sessions(dir).unwrap_or_default();
+    sessions.push(dir.to_owned());
+    let mut codes = ArenaDeckCodes::default();
+    let mut choices: HashMap<String, Vec<String>> = HashMap::new();
+    for session in sessions.into_iter().rev().take(24) {
+        let recent = |p: &Path| {
+            p.metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|v| v.elapsed().ok())
+                .is_some_and(|d| d.as_secs() < 14 * 86400)
+        };
+        if !recent(&session.join("Arena.log")) {
+            continue;
+        }
+        if let Ok(file) = File::open(session.join("Decks.log")) {
+            codes.pending = None;
+            for line in BufReader::new(file).lines().map_while(Result::ok) {
+                codes.read(&line);
+            }
+        }
+        let Ok(file) = File::open(session.join("Arena.log")) else {
+            continue;
+        };
+        let mut current = None;
+        for line in BufReader::new(file).lines().map_while(Result::ok) {
+            if line.contains("DraftManager.OnBegin") {
+                current = line.rsplit_once("ID:").map(|(_, id)| id.trim().to_owned());
+            } else if line.contains("SetDraftMode") && !line.ends_with("DRAFTING") {
+                current = None;
+            } else if line.contains("Client chooses:") {
+                if let (Some(deck), Some((_, id))) = (&current, line.rsplit_once('(')) {
+                    if let Some(id) = id.trim().strip_suffix(')').filter(|k| !k.starts_with("HERO_")) {
+                        choices.entry(deck.clone()).or_default().push(id.into());
+                    }
+                }
+            }
+        }
+    }
+    for (id, picks) in choices {
+        let Some(code) = codes.codes.get(&id) else {
+            continue;
+        };
+        let Ok(deck) = deckstring::decode_deckstring(code, db) else {
+            continue;
+        };
+        if deck.total_cards != 30
+            || picks.len() < 27
+            || deck
+                .cards
+                .iter()
+                .any(|e| e.count > 30 || e.card.id.starts_with("DBF_"))
+        {
+            continue;
+        }
+        let (clicks, normal) = picks.split_at(picks.len() - 26);
+        if !clicks
+            .iter()
+            .all(|id| db.get_by_id(id).is_some_and(|c| c.rarity == "LEGENDARY"))
+        {
+            continue;
+        }
+        let mut left: Vec<_> = deck
+            .cards
+            .into_iter()
+            .flat_map(|c| std::iter::repeat_n(c.card, c.count as usize))
+            .collect();
+        for pick in normal {
+            if let Some(index) = left.iter().position(|c| &c.id == pick) {
+                left.swap_remove(index);
+            }
+        }
+        if left.len() == 4
+            && left
+                .iter()
+                .any(|c| c.rarity == "LEGENDARY" && clicks.contains(&c.id))
+        {
+            crate::opponent::forecast::remember(root, &deck.hero_class, &left);
+        }
+    }
+}
+
 /// 跨会话轻量增量日志监听器（极低 CPU 与内存，支持重启炉石后自动切新目录）
 pub struct LogWatcher {
     current_session_dir: Option<PathBuf>,
@@ -577,7 +671,10 @@ impl LogWatcher {
             }
             *offset += n as u64;
             if let Ok(line) = std::str::from_utf8(&buf) {
-                if key != "Power.log" || line.contains("GameState.DebugPrint") || line.contains("GameState.SendChoices() - id=") {
+                if key != "Power.log"
+                    || line.contains("GameState.DebugPrint")
+                    || line.contains("GameState.SendChoices() - id=")
+                {
                     lines.push(line.trim_end().to_string());
                 }
             }
@@ -859,6 +956,18 @@ pub fn load_demo_scenario(scenario: &str, tracker: &mut GameTracker, db: &CardDb
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "指定本机近期炉石日志会话"]
+    fn arena_teams_replay() {
+        let path = std::env::var("HEARTHLEDGER_REPLAY_POWER").unwrap();
+        let db = CardDb::new(Path::new("target/release/data"));
+        let root = Path::new("target").join(format!("team-replay-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        learn_from_sessions(Path::new(&path).parent().unwrap(), &root, &db);
+        let data = fs::read_to_string(root.join("arena-teams-37.json")).unwrap();
+        eprintln!("{data}");
+        assert!(data.contains("WW_375"));
+    }
     #[test]
     fn verified_bundle_only_replaces_matching_draft_prefix() {
         let db = CardDb::new(Path::new("target/test-fixtures"));

@@ -293,6 +293,25 @@ pub fn compute_adaptive_scale(base: WindowRect, user_scale: f32) -> f32 {
     (auto_scale * user_scale.clamp(0.8, 1.6)).clamp(0.85, 2.8)
 }
 
+/// 对手手牌在顶部呈扇形展开。横向间距随牌数减小，按客户区高度缩放。
+pub fn opponent_layout(client: WindowRect, n: usize) -> (WindowRect, f32) {
+    let h = client.height() as f32;
+    let scale = (h / 1050.).clamp(0.85, 2.8);
+    let center = client.left + client.width() / 2 - (0.045 * h).round() as i32;
+    let span = (h * (0.111 * n as f32).min(0.354)).min(client.width() as f32 * 0.78);
+    let half = (span / 2.).round() as i32;
+    let top = client.top + (h * 0.029).round() as i32;
+    (
+        WindowRect {
+            left: center - half,
+            right: center + half,
+            top,
+            bottom: top + (scale * 90.).round() as i32,
+        },
+        scale,
+    )
+}
+
 /// 牌面位置以游戏客户区的高度为基准，独立于两侧记牌器的缩放。
 pub fn opening_layout(client: WindowRect, n: usize) -> (WindowRect, f32) {
     let height = client.height() as f32;

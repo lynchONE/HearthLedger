@@ -55,6 +55,9 @@ pub struct Entity {
     pub poisonous: bool,
     pub reborn: bool,
     pub stealth: bool,
+    pub immune: bool,
+    pub elusive: bool,
+    pub untargetable: bool,
     pub frozen: bool,
     pub dormant: bool,
     pub exhausted: bool,
@@ -67,6 +70,8 @@ pub struct Entity {
     pub deathrattle: bool,
     pub secret: bool,
     pub created_by: i32,
+    #[serde(skip)]
+    pub trace: crate::opponent::Trace,
     pub drawn_turn: i32,
     pub text: String,
 }
@@ -212,8 +217,8 @@ impl From<&Entity> for DeckCardView {
     }
 }
 
-/// 对手手牌追踪项（仅记录公开可见的抽入回合、幸运币/衍生标记）
-#[derive(Debug, Clone, Serialize)]
+/// 线索跟随实体移动，统计预测不写回卡牌身份。
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct OpponentHandCard {
     pub entity_id: i32,
     pub zone_pos: i32,
@@ -222,6 +227,7 @@ pub struct OpponentHandCard {
     pub is_created: bool,
     pub known_name: String,
     pub known_id: String,
+    pub clue: crate::opponent::Clue,
     pub cost: i32,
 }
 
@@ -364,6 +370,7 @@ pub struct GameSnapshot {
     pub my_played_cards: Vec<DeckCardView>,
 
     pub opp_played_cards: Vec<DeckCardView>,
+    pub opponent: crate::opponent::Report,
     pub opp_deck_count: i32,
     pub opp_secrets: Vec<ActiveSecret>,
 
@@ -387,6 +394,21 @@ impl GameSnapshot {
         self.my_hand.iter().filter(|c| !c.is_coin())
     }
 
+    pub fn opponent_slots(&self) -> usize {
+        if self.turn > 0
+            && self.step.starts_with("MAIN_")
+            && matches!(self.mode, GameMode::ArenaMatch | GameMode::Constructed)
+            && self
+                .opp_hand
+                .iter()
+                .enumerate()
+                .all(|(i, c)| c.zone_pos == i as i32 + 1)
+        {
+            self.opp_hand.len()
+        } else {
+            0
+        }
+    }
     // 等待三/四张卡及位置全部到齐，防止半帧或未知牌导致其余提示错位。
     pub fn opening_count(&self) -> usize {
         if !self.is_mulligan || !matches!(self.mode, GameMode::Constructed | GameMode::ArenaMatch) {
@@ -452,6 +474,7 @@ impl Default for GameSnapshot {
             my_graveyard: Vec::new(),
             my_played_cards: Vec::new(),
             opp_played_cards: Vec::new(),
+            opponent: Default::default(),
             opp_deck_count: 0,
             opp_secrets: Vec::new(),
             arena_draft: ArenaDraftState::default(),
@@ -497,6 +520,7 @@ pub struct GameTracker {
     pub local_hand_confirmed: bool,
     pub mulligan_submitted: bool,
     pub counts: HashMap<i32, Counters>,
+    pub opponent: crate::opponent::History,
     pub unseen_plays: HashMap<i32, i32>,
     // 按最后一次出牌倒序，与随从死亡、回手和控制权变化无关。
     played_cards: Vec<DeckCardView>,
@@ -548,6 +572,7 @@ impl GameTracker {
             local_hand_confirmed: false,
             mulligan_submitted: false,
             counts: HashMap::new(),
+            opponent: Default::default(),
             unseen_plays: HashMap::new(),
             played_cards: Vec::new(),
             reading_match_deck: false,
@@ -582,6 +607,7 @@ impl GameTracker {
         self.mulligan_submitted = false;
         self.counts.clear();
         self.unseen_plays.clear();
+        self.opponent = Default::default();
         self.played_cards.clear();
         self.match_deck = self.queued_deck.take();
         self.players.clear();
@@ -718,7 +744,7 @@ impl GameTracker {
     /// 当对手挂上奥秘时，初始化该职业候选奥秘池
     pub fn on_opponent_secret_played(&mut self, entity_id: i32, class_id: &str, db: &CardDb) {
         let mut names: Vec<String> = db
-            .secrets_for_class(class_id)
+            .mode_secrets(class_id, self.mode == GameMode::ArenaMatch, &self.opponent.format)
             .into_iter()
             .map(|c| c.name)
             .collect();
@@ -741,17 +767,16 @@ impl GameTracker {
         let excluded: &[&str] = match event {
             "PLAY_SPELL" => &["法术反制", "法术共鸣", "法反"],
             "PLAY_MINION" => &["镜像实体", "爆炸符文", "异议", "变形药水", "狙击"],
-            "ATTACK_HERO" => &["爆炸陷阱", "寒冰护体", "蒸腾", "寒冰屏障"],
-            "ATTACK_MINION" => &["冰冻陷阱", "毒蛇陷阱", "崇高牺牲"],
+            "ATTACK_HERO" => &["爆炸陷阱", "寒冰护体"],
+            "MINION_ATTACK" => &["冰冻陷阱"],
+            "ATTACK_MINION" => &["毒蛇陷阱"],
             _ => &[],
         };
         for secret in self.secret_candidates.values_mut() {
-            if secret.possible_names.len() <= 1 {
+            if secret.possible_names.is_empty() {
                 continue;
             }
-            secret
-                .possible_names
-                .retain(|n| !excluded.iter().any(|ex| n.contains(ex)));
+            secret.possible_names.retain(|n| !excluded.contains(&n.as_str()));
         }
     }
 
@@ -995,7 +1020,6 @@ impl GameTracker {
         let mut my_drawn_or_played: HashMap<String, i32> = HashMap::new();
         let mut my_known_in_deck: HashMap<String, i32> = HashMap::new();
         let mut my_graveyard_map: HashMap<String, i32> = HashMap::new();
-        let mut opp_played_map: HashMap<String, i32> = HashMap::new();
 
         for e in self.entities.values() {
             if e.controller == my_id {
@@ -1045,20 +1069,7 @@ impl GameTracker {
                 }
             } else if e.controller == opp_id {
                 match e.zone.as_str() {
-                    "HAND" => snap.opp_hand.push(OpponentHandCard {
-                        entity_id: e.id,
-                        zone_pos: e.zone_pos,
-                        drawn_turn: e.drawn_turn,
-                        is_coin: e.is_coin(),
-                        is_created: e.created_by > 0,
-                        known_id: e.card_id.clone(),
-                        known_name: if e.card_id.is_empty() {
-                            String::new()
-                        } else {
-                            e.name.clone()
-                        },
-                        cost: e.cost,
-                    }),
+                    "HAND" => snap.opp_hand.push(crate::opponent::hand_card(e, self, db)),
                     "PLAY" => {
                         if matches!(e.card_type.as_str(), "MINION" | "LOCATION") {
                             if self.mode == GameMode::Battlegrounds && snap.is_my_turn {
@@ -1066,20 +1077,6 @@ impl GameTracker {
                             } else {
                                 snap.opp_board.push(e.clone());
                             }
-                        }
-                        if !e.card_id.is_empty()
-                            && e.created_by == 0
-                            && matches!(e.card_type.as_str(), "MINION" | "WEAPON" | "LOCATION")
-                        {
-                            *opp_played_map.entry(e.card_id.clone()).or_insert(0) += 1;
-                        }
-                    }
-                    "GRAVEYARD" => {
-                        if !e.card_id.is_empty()
-                            && e.created_by == 0
-                            && matches!(e.card_type.as_str(), "MINION" | "SPELL" | "WEAPON" | "LOCATION")
-                        {
-                            *opp_played_map.entry(e.card_id.clone()).or_insert(0) += 1;
                         }
                     }
                     "DECK" => opp_deck_entities_total += 1,
@@ -1094,7 +1091,7 @@ impl GameTracker {
         snap.opp_board.sort_by_key(|e| e.zone_pos);
         snap.my_stats.board(&snap.my_board);
         snap.opp_stats.board(&snap.opp_board);
-        snap.opp_hand.sort_by_key(|e| e.zone_pos);
+        snap.opp_hand.sort_by_key(|e| (e.zone_pos, e.entity_id));
         snap.bg_shop.sort_by_key(|e| e.zone_pos);
         snap.my_deck_count = my_deck_entities_total;
         snap.opp_deck_count = opp_deck_entities_total;
@@ -1246,26 +1243,7 @@ impl GameTracker {
         }
         snap.my_graveyard.sort_by_key(|c| (c.cost, c.name.clone()));
 
-        // 对手已出牌列表
-        for (cid, cnt) in opp_played_map {
-            let card = db.get_by_id(&cid).unwrap_or_else(|| Card {
-                id: cid.clone(),
-                name: cid.clone(),
-                ..Default::default()
-            });
-            snap.opp_played_cards.push(DeckCardView {
-                card_id: cid,
-                name: card.name,
-                cost: card.cost,
-                rarity: card.rarity,
-                card_type: card.card_type,
-                remaining: cnt,
-                total: cnt,
-                draw_prob_pct: 0.0,
-                created: false,
-            });
-        }
-        snap.opp_played_cards.sort_by_key(|c| (c.cost, c.name.clone()));
+        self.opponent.populate(&mut snap, opp_id, db);
 
         // 活跃敌方奥秘（仅保留仍在 SECRET 区的实体）
         let active_secrets: Vec<ActiveSecret> = self

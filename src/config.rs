@@ -16,6 +16,10 @@ pub struct OverlayConfig {
     pub auto_arena: bool,
     #[serde(default = "default_enabled")]
     pub show_mulligan: bool,
+    #[serde(default = "default_enabled")]
+    pub opponent_badges: bool,
+    #[serde(default = "default_enabled")]
+    pub opponent_forecast: bool,
     #[serde(default)]
     pub underground_stats: bool,
     /// 是否自动吸附在炉石窗口左右两侧
@@ -111,6 +115,8 @@ impl AppConfig {
                 hover_preview: true,
                 auto_arena: true,
                 show_mulligan: true,
+                opponent_badges: true,
+                opponent_forecast: true,
                 underground_stats: false,
                 auto_dock: true,
                 opacity: 0.94,

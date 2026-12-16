@@ -58,7 +58,7 @@ pub struct OverlayWindow {
     scale: f32,
     last_rect: WindowRect,
     last_alpha: u8,
-    score_shape: Option<(i32, i32, u32, usize)>,
+    score_shape: Option<(i32, i32, u32, usize, usize)>,
     last_click_through: bool,
     hits: Vec<CardHit>,
     pub panel: super::render::decks::Panel,
@@ -227,15 +227,18 @@ impl OverlayWindow {
         if self.kind != OverlayKind::Badges {
             return;
         }
-        let (opening, badges) = {
+        let (opening, slots, badges) = {
             let ds = self.data.borrow();
             let n = ds.snapshot.opening_count();
             (
                 n,
-                n > 0 || ds.snapshot.mode == crate::gamestate::GameMode::ArenaDraft,
+                ds.snapshot.opponent_slots(),
+                n > 0
+                    || ds.snapshot.opponent_slots() > 0
+                    || ds.snapshot.mode == crate::gamestate::GameMode::ArenaDraft,
             )
         };
-        let key = badges.then_some((rect.width(), rect.height(), scale.to_bits(), opening));
+        let key = badges.then_some((rect.width(), rect.height(), scale.to_bits(), opening, slots));
         if self.score_shape == key {
             return;
         }
@@ -265,7 +268,23 @@ impl OverlayWindow {
             let region = if badges {
                 let combined = CreateRectRgn(0, 0, 0, 0);
                 let h = rect.height();
-                for slot in 0..opening.max(3) {
+                let count = if slots > 0 { slots } else { opening.max(3) };
+                for slot in 0..count {
+                    if slots > 0 {
+                        let r = crate::ui::render::opponent_bounds(rect.width() as f32 / scale, slot, slots);
+                        let d = (18. * scale) as i32;
+                        let part = CreateRoundRectRgn(
+                            (r.left * scale).round() as i32,
+                            (r.top * scale).round() as i32,
+                            (r.right * scale).round() as i32 + 1,
+                            (r.bottom * scale).round() as i32 + 1,
+                            d,
+                            d,
+                        );
+                        CombineRgn(combined, combined, part, RGN_OR);
+                        let _ = DeleteObject(part);
+                        continue;
+                    }
                     let (x, w) = crate::ui::render::badge_bounds(rect.width() as f32 / scale, slot, opening);
                     let part = CreateRoundRectRgn(
                         (x * scale).round() as i32,
@@ -462,6 +481,9 @@ impl OverlayWindow {
         let host = self.host_hwnd_raw.clone();
         self.hits.clear();
         self.panel.begin_draw();
+        if self.kind == OverlayKind::Right {
+            self.panel.impact = ds.hovered.as_ref().and_then(|view| view.impact.clone());
+        }
         if self.kind == OverlayKind::Preview && self.tile_bitmaps.len() > 14 {
             if let Some(view) = &ds.hovered {
                 self.tile_bitmaps.retain(|key, _| {
@@ -606,12 +628,7 @@ unsafe extern "system" fn overlay_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
             if host != 0
                 && !ov.last_click_through
                 && ((wparam.0 & 4) != 0 || shift_pressed())
-                && ov
-                    .data
-                    .borrow()
-                    .hovered
-                    .as_ref()
-                    .is_some_and(|v| !v.candidates.is_empty())
+                && ov.data.borrow().hovered.as_ref().is_some_and(|v| v.can_scroll())
             {
                 let mut delta = (wparam.0 >> 16) as i16 as i32;
                 if msg == windows::Win32::UI::WindowsAndMessaging::WM_MOUSEHWHEEL {
