@@ -1,0 +1,1180 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>BattleTools · 炉石传说全模式记牌器与 AI 参谋</title>
+<style>
+  :root {
+    --bg: #130e12;
+    --bg-elev: #251921;
+    --bg-card: #322128;
+    --bg-input: #1c1319;
+    --border: rgba(218, 172, 76, 0.24);
+    --border-strong: rgba(242, 201, 107, 0.58);
+    --gold: #f2c96b;
+    --gold-dim: #c89b3c;
+    --blue: #38bdf8;
+    --blue-deep: #2563eb;
+    --emerald: #34d399;
+    --crimson: #f87171;
+    --purple: #c084fc;
+    --text: #fff2de;
+    --text-dim: #c7ad9c;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    background: radial-gradient(circle at 18% 0%, #493027 0%, var(--bg) 52%);
+    color: var(--text);
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+    overflow: hidden;
+    user-select: none;
+  }
+  input, textarea, select {
+    user-select: text;
+    font-family: inherit;
+    font-size: 14px;
+    color: var(--text);
+    background: var(--bg-input);
+    border: 1px solid rgba(227, 187, 124, 0.25);
+    border-radius: 8px;
+    padding: 9px 12px;
+    outline: none;
+    transition: border-color .18s, box-shadow .18s;
+  }
+  input:focus, textarea:focus, select:focus {
+    border-color: var(--gold);
+    box-shadow: 0 0 0 3px rgba(242, 201, 107, 0.14);
+  }
+  button {
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    padding: 9px 15px;
+    transition: transform .12s, background .18s, border-color .18s, box-shadow .18s;
+  }
+  button:active { transform: translateY(1px); }
+
+  .app { display: flex; height: 100vh; width: 100vw; }
+
+  /* 左侧导航栏 */
+  .sidebar {
+    width: 226px;
+    flex-shrink: 0;
+    background: linear-gradient(180deg, #301c21 0%, #160f15 100%);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    padding: 18px 14px;
+    gap: 14px;
+  }
+  .brand {
+    padding: 8px 10px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .brand-title {
+    font-size: 19px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+    background: linear-gradient(90deg, #fde68a, #eab308);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .brand-sub { font-size: 12px; color: var(--text-dim); margin-top: 3px; }
+  .live-pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    margin-top: 10px; padding: 5px 10px;
+    border-radius: 999px; font-size: 12px; font-weight: 600;
+    background: rgba(56, 189, 248, 0.12);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    color: #bae6fd;
+  }
+  .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--gold); box-shadow: 0 0 8px var(--gold); }
+  .live-dot.ok { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
+
+  .nav { display: flex; flex-direction: column; gap: 6px; flex: 1; }
+  .nav-btn {
+    display: flex; align-items: center; justify-content: space-between;
+    width: 100%; text-align: left; padding: 11px 13px;
+    background: transparent; color: var(--text-dim);
+    border-radius: 10px; font-size: 14px; font-weight: 600;
+  }
+  .nav-btn:hover { background: rgba(255,255,255,0.05); color: var(--text); }
+  .nav-btn.active {
+    background: linear-gradient(90deg, rgba(242, 201, 107, 0.18), rgba(242, 201, 107, 0.04));
+    border-color: rgba(242, 201, 107, 0.42);
+    color: var(--gold);
+  }
+  .nav-tag {
+    font-size: 11px; padding: 2px 6px; border-radius: 999px;
+    background: rgba(52, 211, 153, 0.18); color: #6ee7b7;
+  }
+
+  .hotkey-box {
+    background: rgba(43, 28, 30, 0.85);
+    border: 1px solid rgba(227, 187, 124, 0.16);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+  .hotkey-box b { color: var(--gold); font-weight: 600; }
+  .hotkey-row { display: flex; justify-content: space-between; margin-top: 4px; }
+
+  /* 右侧主内容区 */
+  .main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 13px 22px;
+    background: rgba(37, 22, 23, 0.82);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar-title { font-size: 16.5px; font-weight: 700; color: #fff4df; white-space: nowrap; }
+  .topbar-actions { display: flex; gap: 8px; flex-wrap: nowrap; flex-shrink: 0; }
+  .topbar-actions button { padding: 7px 12px; font-size: 12.5px; white-space: nowrap; }
+
+  .content {
+    flex: 1;
+    overflow-y: auto;
+    padding: 20px 24px 28px;
+  }
+  .content::-webkit-scrollbar { width: 8px; }
+  .content::-webkit-scrollbar-thumb { background: rgba(227,187,124,0.28); border-radius: 4px; }
+
+  .tab-pane { display: none; flex-direction: column; gap: 18px; }
+  .tab-pane.active { display: flex; }
+
+  /* 通用按钮样式 */
+  .btn-gold {
+    background: linear-gradient(135deg, #f5cf74, #c9922c);
+    color: #111827;
+    box-shadow: 0 4px 14px rgba(201, 146, 44, 0.28);
+  }
+  .btn-gold:hover { filter: brightness(1.07); }
+  .btn-emerald {
+    background: linear-gradient(135deg, #34d399, #059669);
+    color: #06281e;
+    box-shadow: 0 4px 14px rgba(16, 185, 129, 0.25);
+  }
+  .btn-emerald:hover { filter: brightness(1.06); }
+  .btn-blue {
+    background: linear-gradient(#277184, #144156);
+    color: #ffffff;
+  }
+  .btn-blue:hover { filter: brightness(1.08); }
+  .btn-ghost {
+    background: rgba(59, 40, 40, 0.85);
+    border-color: rgba(227, 187, 124, 0.25);
+    color: var(--text);
+  }
+  .btn-ghost:hover { border-color: var(--gold-dim); color: var(--gold); }
+  .btn-danger {
+    background: rgba(127, 29, 29, 0.55);
+    border-color: rgba(248, 113, 113, 0.45);
+    color: #fecaca;
+  }
+
+  /* 卡片与栅格 */
+  .card {
+    background: linear-gradient(180deg, rgba(55, 36, 36, 0.92), rgba(35, 24, 27, 0.94));
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 18px 20px;
+  }
+  .card-title {
+    font-size: 15px; font-weight: 700; color: var(--gold);
+    margin-bottom: 12px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  @media (max-width: 960px) {
+    .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid-3 { grid-template-columns: 1fr; }
+    .grid-2 { grid-template-columns: 1fr; }
+  }
+
+  .kpi {
+    background: rgba(27, 17, 22, 0.82);
+    border: 1px solid rgba(227, 187, 124, 0.16);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .kpi-label { font-size: 12px; color: var(--text-dim); }
+  .kpi-val { font-size: 20px; font-weight: 800; margin-top: 4px; color: #fff4df; }
+  .kpi-sub { font-size: 12px; color: #d7b997; margin-top: 2px; }
+
+  /* 演示场景卡片 */
+  .demo-card {
+    background: rgba(35, 24, 27, 0.88);
+    border: 1px solid rgba(227, 187, 124, 0.22);
+    border-radius: 12px;
+    padding: 16px;
+    cursor: pointer;
+    transition: all .18s;
+  }
+  .demo-card:hover { border-color: var(--gold); transform: translateY(-2px); }
+  .demo-card.active {
+    border-color: var(--gold);
+    background: linear-gradient(180deg, rgba(242, 201, 107, 0.14), rgba(35, 24, 27, 0.94));
+    box-shadow: 0 0 20px rgba(242, 201, 107, 0.12);
+  }
+  .demo-card h4 { font-size: 15px; color: var(--gold); margin-bottom: 6px; }
+  .demo-card p { font-size: 12.5px; color: var(--text-dim); }
+
+  /* 竞技场职业选择器与3选1选取率卡 */
+  .class-pills { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 14px; }
+  .class-pill {
+    padding: 6px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+    background: rgba(35, 24, 27, 0.85); border: 1px solid rgba(227,187,124,0.25); color: var(--text-dim);
+  }
+  .class-pill.active { background: rgba(242, 201, 107, 0.2); border-color: var(--gold); color: var(--gold); }
+
+  .arena-slot {
+    position: relative;
+    background: rgba(27, 17, 22, 0.9);
+    border: 1px solid rgba(227, 187, 124, 0.22);
+    border-radius: 12px;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .arena-slot.recommended {
+    border-color: var(--emerald);
+    background: linear-gradient(180deg, rgba(6, 95, 70, 0.34), rgba(27, 17, 22, 0.95));
+    box-shadow: 0 0 22px rgba(52, 211, 153, 0.16);
+  }
+  .search-wrap { position: relative; }
+  .search-wrap input { width: 100%; }
+  .suggest-box {
+    position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 40;
+    background: #0d1629; border: 1px solid var(--border-strong);
+    border-radius: 10px; max-height: 220px; overflow-y: auto;
+    box-shadow: 0 12px 30px rgba(0,0,0,0.65);
+    display: none;
+  }
+  .suggest-item {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 10px; cursor: pointer;
+    border-bottom: 1px solid rgba(227, 187, 124, 0.1);
+  }
+  .suggest-item:hover { background: rgba(242, 201, 107, 0.14); }
+  .mana-gem {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 24px; height: 24px; border-radius: 6px;
+    background: linear-gradient(180deg, #3b82f6, #1d4ed8);
+    color: #fff; font-weight: 800; font-size: 12.5px; flex-shrink: 0;
+  }
+  .rate-big { font-size: 32px; font-weight: 900; color: var(--gold); line-height: 1.1; }
+  .arena-slot.recommended .rate-big { color: var(--emerald); }
+  .tier-badge {
+    display: inline-block; padding: 3px 9px; border-radius: 999px;
+    font-size: 12px; font-weight: 700;
+    background: rgba(242, 201, 107, 0.18); color: var(--gold);
+  }
+  .arena-slot.recommended .tier-badge { background: rgba(16, 185, 129, 0.25); color: #6ee7b7; }
+
+  /* 法力曲线柱图 */
+  .curve-bars { display: grid; grid-template-columns: repeat(8, 1fr); gap: 8px; align-items: end; height: 92px; padding-top: 14px; }
+  .curve-col { display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; justify-content: flex-end; }
+  .curve-bar { width: 100%; max-width: 28px; border-radius: 4px 4px 2px 2px; background: linear-gradient(180deg, #38bdf8, #2563eb); min-height: 4px; transition: height .2s; }
+  .curve-num { font-size: 11px; color: #e2e8f0; font-weight: 700; }
+  .curve-lbl { font-size: 11px; color: var(--text-dim); }
+
+  /* 表单与开关 */
+  .form-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 0; border-bottom: 1px solid rgba(227,187,124,0.12); }
+  .form-row:last-child { border-bottom: none; }
+  .form-label { font-weight: 600; color: #fff4df; }
+  .form-hint { font-size: 12px; color: var(--text-dim); margin-top: 2px; }
+  .range-wrap { display: flex; align-items: center; gap: 12px; min-width: 240px; }
+  .range-wrap input[type=range] { flex: 1; padding: 0; accent-color: var(--gold); }
+  .range-val { min-width: 54px; text-align: right; font-weight: 700; color: var(--gold); }
+
+  .switch { position: relative; display: inline-block; width: 46px; height: 24px; flex-shrink: 0; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; inset: 0; cursor: pointer;
+    background: #334155; border-radius: 999px; transition: .2s;
+  }
+  .slider:before {
+    content: ""; position: absolute; height: 18px; width: 18px; left: 3px; bottom: 3px;
+    background: #fff; border-radius: 50%; transition: .2s;
+  }
+  .switch input:checked + .slider { background: #10b981; }
+  .switch input:checked + .slider:before { transform: translateX(22px); }
+
+  /* 任务条 */
+  .quest-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    background: rgba(27, 17, 22, 0.85);
+    border: 1px solid rgba(227, 187, 124, 0.18);
+    border-radius: 10px;
+    padding: 10px 14px;
+    margin-bottom: 8px;
+  }
+  .q-bar-wrap { flex: 1; }
+  .q-bar-bg { height: 7px; border-radius: 99px; background: #1e293b; overflow: hidden; margin-top: 6px; }
+  .q-bar-fill { height: 100%; background: linear-gradient(90deg, #38bdf8, #34d399); border-radius: 99px; transition: width .25s; }
+
+  /* 底部日志与 Toast */
+  .log-box {
+    background: #160f15;
+    border: 1px solid rgba(227, 187, 124, 0.2);
+    border-radius: 10px;
+    padding: 12px 14px;
+    font-size: 13px;
+    color: #cbd5e1;
+    white-space: pre-wrap;
+    max-height: 150px;
+    overflow-y: auto;
+  }
+  .toast {
+    position: fixed; right: 24px; bottom: 20px; z-index: 99;
+    background: linear-gradient(135deg, #1e293b, #0f172a);
+    border: 1px solid var(--gold);
+    color: #fef08a;
+    padding: 10px 16px;
+    border-radius: 10px;
+    box-shadow: 0 10px 28px rgba(0,0,0,0.6);
+    font-weight: 600;
+    opacity: 0; pointer-events: none; transform: translateY(10px);
+    transition: all .22s;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+
+  .deck-pill-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .deck-chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: rgba(59, 40, 40, 0.9); border: 1px solid rgba(227,187,124,0.2);
+    border-radius: 7px; padding: 4px 9px; font-size: 12.5px;
+  }
+  .provider-card {
+    padding: 10px 12px; border-radius: 10px; cursor: pointer;
+    background: rgba(27, 17, 22, 0.85); border: 1px solid rgba(227,187,124,0.22);
+    text-align: center; font-weight: 700; font-size: 13px;
+  }
+  .provider-card.active { border-color: var(--gold); color: var(--gold); background: rgba(242, 201, 107, 0.14); }
+  .brand-title { font: bold 20px Georgia, serif; letter-spacing: .6px; }
+  .brand svg { width: 34px; float: left; margin: 3px 9px 0 -4px; filter: drop-shadow(0 2px 4px #12080a); }
+  .sidebar { box-shadow: inset -4px 0 0 #170d1088, inset -5px 0 0 #af81433d; overflow-y: auto; }
+  .brand-sub { font-size: 11px }
+  .nav-btn.active { box-shadow: inset 3px 0 #e4b45b; background:linear-gradient(90deg,#744025,#49262966) }
+  .card { box-shadow: inset 0 0 0 3px #1b10154f, 0 4px 13px #0e050935; }
+  .card-title { letter-spacing:.5px; }
+  .card-title>span:first-child:before { content:'◆'; color:#e8b75b; margin-right:9px; font-size:11px; }
+  .card-title button { margin-left:8px; padding:5px 11px }
+  .btn-gold { background:linear-gradient(#f5d28a,#c98d42); border:1px solid #ffde98; box-shadow:inset 0 -2px 2px #88522280; color:#3b1b0a }
+  .live-pill { background:#1e151a; border-color:#bd894f66; color:#edcf9e }
+  .quick { background: radial-gradient(ellipse at 50% 0%, #61332c66, transparent 78%),linear-gradient(#392426,#291a1f); border-color:#b88544a8 }
+  .quick .grid-3 { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
+  .panel-toggle { display:flex; gap:8px; align-items:center; text-align:left; padding:12px; background:#23161b; color:var(--text); border:1px solid #79512e; box-shadow:inset 0 0 8px #10080c }
+  .panel-toggle:before { content:''; flex:none; width:11px; height:11px; transform:rotate(45deg); border:2px solid #b98a54; margin:0 6px 0 2px; background:#3b2b2c }
+  .panel-toggle[aria-pressed=true]:before { background:linear-gradient(135deg,#ccfaff,#358be4 54%,#144a9b 56%); border-color:#f4c879; box-shadow:0 0 9px #347dd6aa }
+  .panel-toggle:hover { border-color:var(--gold) }
+  .panel-toggle small { display:block; color:var(--text-dim); font-weight:400; margin-top:4px }
+  .panel-toggle b { margin-left:auto; color:var(--text-dim); font-size:12px; white-space:nowrap }
+  .panel-toggle[aria-pressed=true] b { color:#f0ca7e }
+  .adventure { color:#e5cab2; font-size:12px; margin-top:11px }
+  .kpi { padding:11px 14px }
+  .kpi-val { font-size:18px }
+  .tab-pane { gap:14px }
+  .switch input:checked + .slider {background:#24797a;box-shadow:inset 0 0 0 1px #80ded1}
+  .switch input:focus-visible + .slider {outline:2px solid var(--gold)}
+  .switch input { padding:0;border:0 }
+  #tab-overview .previews {order:1}
+  #tab-overview:has(#exitPreview:not([hidden])) .quick { border-color:var(--gold) }
+  #deckNow[hidden],button[hidden] {display:none}
+  #deckNowList { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:4px 12px; }
+  .tracker-section { grid-column:1/-1; color:#f4c36d; font-weight:700; padding:7px 0 3px; border-top:1px solid #775034; }
+  .tracker-section small {font-weight:400;color:#dbbe95;margin-left:10px}
+  .tracker-row {display:flex; align-items:center; gap:9px; font-size:13px; background:linear-gradient(90deg,#1a1118,#432c2c); border:1px solid #634331; border-radius:4px; padding-right:10px}
+  .tracker-row b {margin-left:auto;color:#f4c36d}
+  .tracker-row i {font-style:normal; width:28px;text-align:center;font-weight:700;line-height:26px;background:linear-gradient(#338ee2,#173e88);box-shadow:inset 0 0 0 1px #92d3ff88;border-radius:4px}
+  @media (max-width:1010px) { .sidebar {width:194px;padding:12px 9px} .panel-toggle small,#topSub,.brand svg {display:none} .panel-toggle{padding:10px 6px;gap:4px} .topbar{flex-wrap:wrap} }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 左侧导航 -->
+  <aside class="sidebar">
+    <div class="brand">
+      <svg viewBox="0 0 48 54" aria-hidden="true">
+        <path fill="#814522" stroke="#fbd486" stroke-width="2" d="M24 2 45 14 41 39 24 52 7 39 3 14Z"/>
+        <path fill="#193363" stroke="#e7a64f" stroke-width="2" d="M24 7 40 17 36 36 24 46 12 36 8 17Z"/>
+        <path fill="#38b4ec" d="m24 9 14 9-14 23-14-23Z"/><path fill="#2075c4" d="M24 9v32l14-23Z"/>
+        <path fill="#f2fdff" d="m23 13 2 9 7 3-7 2-2 9-2-9-7-2 7-3Z"/>
+      </svg>
+      <div class="brand-title">BattleTools</div>
+      <div class="brand-sub">炉石传说 · 记牌助手</div>
+      <div class="live-pill">
+        <span id="hsDot" class="live-dot"></span>
+        <span id="hsBadge">等待检测炉石窗口</span>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <button class="nav-btn active" onclick="switchTab('overview', this)"><span>◈　酒馆总览</span></button>
+      <button class="nav-btn" onclick="switchTab('arena', this)"><span>♜　竞技场选牌</span></button>
+      <button class="nav-btn" onclick="switchTab('deck', this)"><span>♠　卡组与任务</span></button>
+      <button class="nav-btn" onclick="switchTab('overlay', this)"><span>▣　悬浮窗设置</span></button>
+      <button class="nav-btn" onclick="switchTab('llm', this)"><span>✦　深度参谋</span></button>
+    </nav>
+
+    <div class="hotkey-box">
+      <div style="color:#fff4df;font-weight:700;margin-bottom:4px">全局快捷键（游戏中生效）</div>
+      <div class="hotkey-row"><span>显隐悬浮窗</span><b>Ctrl+Shift+H</b></div>
+      <div class="hotkey-row"><span>切换鼠标穿透</span><b>Ctrl+Shift+T</b></div>
+      <div class="hotkey-row"><span>竞技场 OCR</span><b>Ctrl+Shift+S</b></div>
+      <div class="hotkey-row"><span>大模型分析</span><b>Ctrl+Shift+A</b></div>
+      <div class="hotkey-row"><span>唤出本面板</span><b>Ctrl+Shift+D</b></div>
+    </div>
+  </aside>
+
+  <!-- 主工作区 -->
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <div class="topbar-title" id="pageTitle">酒馆总览</div>
+        <div style="font-size:12px;color:#c7ad9c" id="topSub">关闭面板后留在托盘，按 Ctrl+Shift+D 重新打开。</div>
+      </div>
+      <div class="topbar-actions">
+        <button class="btn-gold" onclick="doAction({action:'setup_log'})">配置日志</button>
+        <button class="btn-blue" onclick="doAction({action:'sync_cards'})">同步中文卡库</button>
+        <button class="btn-ghost" onclick="doAction({action:'toggle_overlays'})" id="pauseLabel">暂停悬浮窗</button>
+        <button class="btn-ghost" onclick="doAction({action:'toggle_click_through'})" id="passLabel">鼠标穿透</button>
+      </div>
+    </header>
+
+    <div class="content">
+      <!-- Tab 1: 实时总览 -->
+      <section id="tab-overview" class="tab-pane active">
+        <div class="card quick">
+          <div class="card-title"><span>游戏内悬浮窗</span>
+            <div><button class="btn-gold" id="exitPreview" hidden onclick="doAction({action:'exit_demo'})">退出预览</button>
+            <button class="btn-ghost" onclick="switchTab('overlay',document.querySelectorAll('.nav-btn')[3])">更多设置</button></div>
+          </div>
+          <div class="grid-3">
+            <button class="panel-toggle" data-key="show_left"><span>左侧 · 对手<small>手牌、奥秘和出牌</small></span><b></b></button>
+            <button class="panel-toggle" data-key="show_right"><span>右侧 · 套牌<small>剩余卡牌、手牌和已打出</small></span><b></b></button>
+            <button class="panel-toggle" data-key="show_draft_scores"><span>竞技场选牌<small>三选一时显示单卡选取率</small></span><b></b></button>
+            <button class="panel-toggle" data-key="show_mulligan"><span>起手留牌<small>换牌时显示留换建议</small></span><b></b></button>
+          </div>
+          <div class="adventure" id="panelHint"></div>
+        </div>
+        <div class="grid-4">
+          <div class="kpi">
+            <div class="kpi-label">中文卡牌数据库</div>
+            <div class="kpi-val" id="kpiCards">--</div>
+            <div class="kpi-sub" id="kpiCardsSub">加载中</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">当前识别模式</div>
+            <div class="kpi-val" id="kpiMode" style="color:#f2c96b">--</div>
+            <div class="kpi-sub" id="kpiTurn">回合 --</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">高分屏自适应缩放</div>
+            <div class="kpi-val" id="kpiScreen">--</div>
+            <div class="kpi-sub" id="kpiScaleSub">DPI 自动适配</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">悬浮窗运行状态</div>
+            <div class="kpi-val" id="kpiOverlay" style="color:#34d399">显示中</div>
+            <div class="kpi-sub" id="kpiCT">鼠标穿透：关闭</div>
+          </div>
+        </div>
+
+        <div id="deckNow" class="card" hidden>
+          <div class="card-title"><span id="deckNowTitle"></span><span id="deckNowCount"></span></div>
+          <div id="deckNowList"></div>
+        </div>
+        <div class="card previews">
+          <div class="card-title">
+            <span>手动预览 · 仅使用示例数据</span>
+            <button class="btn-emerald" onclick="doAction({action:'run_llm'})">深度分析</button>
+          </div>
+          <div class="grid-3">
+            <div class="demo-card" id="demo-constructed" onclick="doAction({action:'demo', scenario:'constructed'})">
+              <h4>实战记牌</h4>
+              <p>分区查看剩余卡牌、手牌和已打出记录，悬停右侧卡条查看完整卡面。</p>
+            </div>
+            <div class="demo-card" id="demo-arena_draft" onclick="doAction({action:'demo', scenario:'arena_draft'})">
+              <h4>♜　竞技场选牌 选取率</h4>
+              <p>每张牌下方显示全职业和本职业选取率。星标优先看全职业，并列时看本职业。悬停可查看样本数。</p>
+            </div>
+            <div class="demo-card" id="demo-battlegrounds" onclick="doAction({action:'demo', scenario:'battlegrounds'})">
+              <h4>酒馆战棋</h4>
+              <p>实时检测商店三连机会、推荐流派与升本节奏，左侧展示历史交战对手阵容与战力对比。</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>当前 AI 参谋实时结论</span>
+            <span id="adviceModeTag" style="font-size:12px;color:#d7b997"></span>
+          </div>
+          <div id="adviceHeadline" style="font-size:16px;font-weight:800;color:#fef08a;margin-bottom:6px">--</div>
+          <div id="adviceSummary" style="font-size:13px;color:#dfc5ad;margin-bottom:10px">--</div>
+          <div id="adviceSteps" style="display:flex;flex-direction:column;gap:6px"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>系统日志 / OCR 反馈 / 大模型深度参谋输出</span></div>
+          <div class="log-box" id="statusLog">正在连接本地运行引擎...</div>
+        </div>
+      </section>
+
+      <!-- Tab 2: 竞技场 3 选 1 工作台 -->
+      <section id="tab-arena" class="tab-pane">
+        <div class="card">
+          <div class="card-title">
+            <span>竞技场职业与选牌操作（已选 <span id="arenaPickedNum">0 张</span>）</span>
+            <div style="display:flex;gap:8px">
+              <button class="btn-emerald" onclick="doAction({action:'arena_ocr'})">重新识别 (Ctrl+Shift+S)</button>
+              <button class="btn-ghost" onclick="resetArena()">开启新一轮选牌</button>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <span id="pickStatsHint" style="color:#f2ce82">同步选取率中</span>
+            <select id="pickMode" style="width:auto" onchange="doAction({action:'sync_picks',underground:this.value==='underground'})">
+              <option value="normal">普通竞技场</option><option value="underground">地下竞技场</option>
+            </select>
+            <button class="btn-ghost" onclick="doAction({action:'sync_picks'})">更新选取率</button>
+          </div>
+          <div class="form-hint" style="margin:8px 0">全职业与当前职业均为公开样本。选取率按选中次数除以出现次数计算。优先比较全职业选取率，并列时参考本职业。全职业样本不全或无法分出高低时不标星。选取率不代表胜率。</div>
+          <div class="class-pills" id="classPills"></div>
+
+          <div class="grid-3">
+            <!-- 槽位 1 -->
+            <div class="arena-slot" id="arenaSlot0">
+              <div style="font-size:12px;color:#c7ad9c;font-weight:700">候选卡 1（输入 2 字实时联想）</div>
+              <div class="search-wrap">
+                <input id="arenaInput0" placeholder="搜索中文卡名，如：寒冰箭" oninput="onArenaSearch(0)" onfocus="onArenaSearch(0)" />
+                <div class="suggest-box" id="suggest0"></div>
+              </div>
+              <div id="arenaScore0" style="display:flex;flex-direction:column;gap:8px"></div>
+              <button class="btn-gold" style="margin-top:auto" onclick="pickArenaSlot(0)">选定第 1 张加入套牌</button>
+            </div>
+            <!-- 槽位 2 -->
+            <div class="arena-slot" id="arenaSlot1">
+              <div style="font-size:12px;color:#c7ad9c;font-weight:700">候选卡 2（输入 2 字实时联想）</div>
+              <div class="search-wrap">
+                <input id="arenaInput1" placeholder="搜索中文卡名，如：冰风雪人" oninput="onArenaSearch(1)" onfocus="onArenaSearch(1)" />
+                <div class="suggest-box" id="suggest1"></div>
+              </div>
+              <div id="arenaScore1" style="display:flex;flex-direction:column;gap:8px"></div>
+              <button class="btn-gold" style="margin-top:auto" onclick="pickArenaSlot(1)">选定第 2 张加入套牌</button>
+            </div>
+            <!-- 槽位 3 -->
+            <div class="arena-slot" id="arenaSlot2">
+              <div style="font-size:12px;color:#c7ad9c;font-weight:700">候选卡 3（输入 2 字实时联想）</div>
+              <div class="search-wrap">
+                <input id="arenaInput2" placeholder="搜索中文卡名，如：卡雷苟斯" oninput="onArenaSearch(2)" onfocus="onArenaSearch(2)" />
+                <div class="suggest-box" id="suggest2"></div>
+              </div>
+              <div id="arenaScore2" style="display:flex;flex-direction:column;gap:8px"></div>
+              <button class="btn-gold" style="margin-top:auto" onclick="pickArenaSlot(2)">选定第 3 张加入套牌</button>
+            </div>
+          </div>
+
+          <div style="margin-top:14px;display:flex;gap:10px;align-items:center">
+            <button class="btn-blue" onclick="evalArenaInputs()">🔄 查看当前 3 张候选卡的选取率</button>
+            <span style="font-size:12.5px;color:#c7ad9c">小贴士：选定卡牌后会自动同步至右侧实战记牌器，选完 30 张直接开打即可精准算抽率！</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>当前已选竞技场套牌法力曲线与卡牌明细</span></div>
+          <div class="curve-bars" id="arenaCurve"></div>
+          <div class="deck-pill-list" id="arenaPickedList"></div>
+        </div>
+      </section>
+
+      <!-- Tab 3: 卡组代码 & 每日任务 -->
+      <section id="tab-deck" class="tab-pane">
+        <div class="card">
+          <div class="card-title"><span>导入炉石官方卡组代码（支持单行 AAE... 或多行分享文本）</span></div>
+          <textarea id="deckTextarea" rows="4" style="width:100%;resize:vertical" placeholder="直接 Ctrl+V 粘贴从炉石游戏内复制的卡组代码，加载后右侧悬浮窗立即显示全部 30/40 张牌与实时抽牌概率..."></textarea>
+          <div style="margin-top:12px;display:flex;justify-content:space-between;align-items:center">
+            <span style="font-size:12.5px;color:#c7ad9c" id="loadedDeckInfo">当前牌库：等待导入</span>
+            <button class="btn-gold" onclick="importDeck()">解析并加载到右侧记牌器</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>每日 / 每周任务自动计数（对局中自动累加并显示在右侧悬浮窗底部）</span>
+            <button class="btn-danger" onclick="doAction({action:'reset_quests'})">重置全部进度</button>
+          </div>
+          <div id="questList"></div>
+          <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">
+            <input id="qName" style="flex:2;min-width:180px" placeholder="任务名称，如：施放 20 个法术" />
+            <select id="qType" style="flex:1;min-width:140px">
+              <option value="play_spells">施放法术</option>
+              <option value="play_battlecry">使用战吼随从</option>
+              <option value="play_minions">使用随从</option>
+              <option value="play_deathrattle">使用亡语随从</option>
+              <option value="play_cards">打出任意卡牌</option>
+              <option value="play_games">完成对局</option>
+              <option value="win_games">赢得对局</option>
+              <option value="arena_games">完成竞技场对局</option>
+              <option value="bg_top4">酒馆战棋前四</option>
+            </select>
+            <input id="qTarget" type="number" min="1" max="500" value="15" style="width:92px" />
+            <button class="btn-emerald" onclick="addQuest()">添加任务</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 4: 悬浮窗外观与高分屏自适应 -->
+      <section id="tab-overlay" class="tab-pane">
+        <div class="card form-row" style="padding:16px 20px">
+          <div><div class="form-label">启用游戏内悬浮窗</div><div class="form-hint">总开关保留三个窗口的独立设置。短暂隐藏可按 Ctrl+Shift+H。</div></div>
+          <label class="switch"><input type="checkbox" id="ovEnabled" onchange="doAction({action:'save_overlay',enabled:this.checked})"/><span class="slider"></span></label>
+        </div>
+        <div class="card">
+          <div class="form-row">
+            <div><div class="form-label">切屏后保留悬浮窗</div><div class="form-hint">切到副屏后仍跟随炉石。其他窗口盖住炉石时也会盖住悬浮窗。游戏最小化或退出时隐藏。</div></div>
+            <label class="switch"><input type="checkbox" id="ovBackground" onchange="doAction({action:'save_overlay',show_in_background:this.checked})"/><span class="slider"></span></label>
+          </div>
+          <div class="form-row">
+            <div><div class="form-label">悬停预览卡牌</div><div class="form-hint">指向卡名查看卡面、效果与可能发现的牌。按住 Shift 锁定候选卡面，滚轮上下浏览。首次加载需联网。</div></div>
+            <label class="switch"><input type="checkbox" id="ovHover" onchange="doAction({action:'save_overlay',hover_preview:this.checked})"/><span class="slider"></span></label>
+          </div>
+          <div class="form-row">
+            <div><div class="form-label">起手留牌建议</div><div class="form-hint">竞技场和传统对战换牌时，在每张牌下显示留换建议和理由。确认后自动收起。</div></div>
+            <label class="switch"><input type="checkbox" id="ovMulligan" onchange="doAction({action:'save_overlay',show_mulligan:this.checked})"/><span class="slider"></span></label>
+          </div>
+          <div class="form-row">
+            <div><div class="form-label">竞技场自动推荐</div><div class="form-hint">开启选牌选取率后，自动识别前台炉石的三选一画面。自动识别只在本机运行。</div></div>
+            <label class="switch"><input type="checkbox" id="ovAutoArena" onchange="doAction({action:'save_overlay',auto_arena:this.checked})"/><span class="slider"></span></label>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-title">
+            <span>缩放与尺寸</span>
+            <span id="screenInfoBadge" style="font-size:12px;color:#d7b997"></span>
+          </div>
+
+          <div class="form-row">
+            <div>
+              <div class="form-label">界面缩放倍率（字体与卡片大小）</div>
+              <div class="form-hint">100% 为根据你的显示器分辨率与 DPI 自动计算的最佳清晰度；觉得字小可直接拉大至 115%~140%</div>
+            </div>
+            <div class="range-wrap">
+              <input type="range" id="ovScale" min="80" max="160" step="5" value="100" oninput="onOverlaySlider()" onchange="saveOverlay()" />
+              <span class="range-val" id="ovScaleVal">100%</span>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <div>
+              <div class="form-label">左右侧边栏逻辑宽度 (DIP)</div>
+              <div class="form-hint">会自动乘以高分屏缩放倍率，调宽可让长中文卡名与抽率更舒展</div>
+            </div>
+            <div class="range-wrap">
+              <input type="range" id="ovWidth" min="260" max="440" step="10" value="320" oninput="onOverlaySlider()" onchange="saveOverlay()" />
+              <span class="range-val" id="ovWidthVal">320</span>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <div>
+              <div class="form-label">悬浮窗不透明度</div>
+              <div class="form-hint">推荐 88% ~ 95%，保证在炉石绚丽背景上文字高对比清晰可读</div>
+            </div>
+            <div class="range-wrap">
+              <input type="range" id="ovOpacity" min="50" max="100" step="2" value="92" oninput="onOverlaySlider()" onchange="saveOverlay()" />
+              <span class="range-val" id="ovOpacityVal">92%</span>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <div><div class="form-label">自动吸附《炉石传说》窗口两侧</div><div class="form-hint">游戏窗口移动或切换时自动贴齐左右两侧</div></div>
+            <label class="switch"><input type="checkbox" id="ovAutoDock" onchange="saveOverlay()" /><span class="slider"></span></label>
+          </div>
+          <div class="form-row">
+            <div><div class="form-label">鼠标穿透模式 (Ctrl+Shift+T)</div><div class="form-hint">开启后点击完全直达游戏画面；关闭时可拖动悬浮窗顶部标题栏微调位置</div></div>
+            <label class="switch"><input type="checkbox" id="ovClickThrough" onchange="saveOverlay()" /><span class="slider"></span></label>
+          </div>
+          <div class="form-row">
+            <div><div class="form-label">游戏内显示</div><div class="form-hint">左右记牌器与竞技场选牌选取率可单独开关</div></div>
+            <div style="display:flex;gap:14px;align-items:center">
+              <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="ovShowLeft" onchange="saveOverlay()" /> 左窗</label>
+              <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="ovShowRight" onchange="saveOverlay()" /> 右窗</label>
+              <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="ovShowDraft" onchange="saveOverlay()" /> 选牌选取率</label>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 5: 大模型深度参谋 -->
+      <section id="tab-llm" class="tab-pane">
+        <div class="card">
+          <div class="card-title"><span>选择大模型服务商预设（本地启发式引擎始终免费离线运行，大模型为可选深度参谋）</span></div>
+          <div class="grid-4" style="margin-bottom:16px">
+            <div class="provider-card" data-prov="deepseek" onclick="selectProvider('deepseek')">DeepSeek</div>
+            <div class="provider-card" data-prov="gemini" onclick="selectProvider('gemini')">Google Gemini</div>
+            <div class="provider-card" data-prov="openai" onclick="selectProvider('openai')">OpenAI / 通用兼容</div>
+            <div class="provider-card" data-prov="ollama" onclick="selectProvider('ollama')">Ollama 本地模型</div>
+          </div>
+
+          <div class="form-row">
+            <div><div class="form-label">启用大模型深度参谋</div><div class="form-hint">启用后可通过 Ctrl+Shift+A 一键请求大模型分析复杂场面与竞技场抉择</div></div>
+            <label class="switch"><input type="checkbox" id="llmEnabled" /><span class="slider"></span></label>
+          </div>
+          <div class="form-row">
+            <div><div class="form-label">轮到我方回合时自动分析</div><div class="form-hint">默认关闭以节省 Token；开启后每回合切回己方时自动异步调用</div></div>
+            <label class="switch"><input type="checkbox" id="llmAuto" /><span class="slider"></span></label>
+          </div>
+
+          <div class="grid-2" style="margin-top:14px">
+            <div>
+              <div class="form-label" style="margin-bottom:6px">API Base URL</div>
+              <input id="llmUrl" style="width:100%" placeholder="https://api.deepseek.com/v1" />
+            </div>
+            <div>
+              <div class="form-label" style="margin-bottom:6px">文本决策模型名</div>
+              <input id="llmModel" style="width:100%" placeholder="deepseek-chat" />
+            </div>
+            <div>
+              <div class="form-label" style="margin-bottom:6px">API Key（Ollama 本地可留空）</div>
+              <div style="display:flex;gap:8px">
+                <input id="llmKey" type="password" style="flex:1" placeholder="sk-..." />
+                <button class="btn-ghost" onclick="toggleKeyVis()">显/隐</button>
+              </div>
+            </div>
+            <div>
+              <div class="form-label" style="margin-bottom:6px">多模态视觉识卡模型（可选）</div>
+              <input id="llmVision" style="width:100%" placeholder="留空默认使用 Windows 离线中文 OCR" />
+            </div>
+          </div>
+
+          <div style="margin-top:16px;display:flex;gap:10px">
+            <button class="btn-gold" onclick="saveLlm()">保存大模型配置</button>
+            <button class="btn-emerald" onclick="saveLlm().then(()=>doAction({action:'run_llm'}))">保存并立即测试分析</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<div class="toast" id="toastBox"></div>
+
+<script>
+const CLASSES = [
+  ['MAGE','法师'],['DEATHKNIGHT','死亡骑士'],['HUNTER','猎人'],['PALADIN','圣骑士'],
+  ['WARRIOR','战士'],['ROGUE','潜行者'],['SHAMAN','萨满'],['DRUID','德鲁伊'],
+  ['WARLOCK','术士'],['PRIEST','牧师'],['DEMONHUNTER','恶魔猎手']
+];
+const PRESETS = {
+  deepseek: { url: 'https://api.deepseek.com/v1', model: 'deepseek-chat', vision: '' },
+  gemini: { url: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash', vision: 'gemini-2.5-flash' },
+  openai: { url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', vision: 'gpt-4o-mini' },
+  ollama: { url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:14b', vision: '' }
+};
+
+let currentState = null;
+let selectedArenaClass = 'MAGE';
+let selectedProvider = 'deepseek';
+let arenaSelectedIds = ['', '', ''];
+let cfgHydrated = false;
+let searchTimers = [null, null, null];
+
+function showToast(msg) {
+  if (!msg) return;
+  const el = document.getElementById('toastBox');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 2800);
+}
+
+function switchTab(id, btn) {
+  document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+  document.getElementById('tab-' + id).classList.add('active');
+  if (btn) btn.classList.add('active');
+  const titles = {
+    overview: '酒馆总览',
+    arena: '竞技场 3 选 1 专属选取率工作台',
+    deck: '炉石卡组代码导入与每日任务追踪',
+    overlay: '悬浮窗外观与高分屏自适应缩放',
+    llm: '大模型深度参谋配置'
+  };
+  document.querySelector('.content').scrollTop=0;
+  document.getElementById('pageTitle').textContent = titles[id] || '';
+}
+
+function renderClassPills() {
+  const wrap = document.getElementById('classPills');
+  wrap.innerHTML = CLASSES.map(([code, cn]) =>
+    `<button class="class-pill ${code===selectedArenaClass?'active':''}" onclick="selectArenaClass('${code}')">${cn}</button>`
+  ).join('');
+}
+
+function selectArenaClass(code) {
+  selectedArenaClass = code;
+  renderClassPills();
+}
+
+async function doAction(payload) {
+  try {
+    const r = await fetch('/api/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const j = await r.json();
+    if (j.error) showToast('⚠ ' + j.error);
+    else if (j.message) showToast(j.message);
+    await pollState();
+    return j;
+  } catch (e) {
+    showToast('连接本地引擎失败：' + e.message);
+  }
+}
+
+async function pollState() {
+  try {
+    const r = await fetch('/api/state');
+    const st = await r.json();
+    currentState = st;
+    renderState(st);
+  } catch (_) {}
+}
+
+function renderState(st) {
+  const hsDot = document.getElementById('hsDot');
+  const hsBadge = document.getElementById('hsBadge');
+  hsDot.className = 'live-dot' + (st.hs_found ? ' ok' : '');
+  hsBadge.textContent = st.hs_found ? '炉石运行中' : '等待炉石启动';
+
+  document.getElementById('kpiCards').textContent = st.card_db.total_cards + ' 张';
+  document.getElementById('kpiCardsSub').textContent = st.card_db.total_cards > 1000 ? '中文全量缓存' : '内置核心库（可点右上同步）';
+
+  const modeLabels = { Idle:'待机中', Constructed:'传统对战', ArenaDraft:st.snapshot.arena_draft.draft_mode==='DRAFTING'?'竞技场选牌':'竞技场大厅', ArenaMatch:'竞技场实战', Battlegrounds:'酒馆战棋' };
+  document.getElementById('kpiMode').textContent = modeLabels[st.snapshot.mode] || st.snapshot.mode;
+  document.getElementById('kpiTurn').textContent = st.snapshot.is_demo ? '当前处于演示预览' : (st.snapshot.mode === 'ArenaDraft' ? st.snapshot.my_deck_count+' 张已同步' : st.snapshot.turn ? '第 ' + st.snapshot.turn + ' 回合' : '等待对局');
+
+  document.getElementById('kpiScreen').textContent = st.screen.effective_scale + '%';
+  document.getElementById('kpiScaleSub').textContent = `${st.screen.width}×${st.screen.height} · DPI ${st.screen.dpi_pct}%`;
+  document.getElementById('screenInfoBadge').textContent = `当前显示器：${st.screen.width}×${st.screen.height} | 系统缩放 ${st.screen.dpi_pct}% | 实际渲染倍率 ${st.screen.effective_scale}%`;
+
+  document.getElementById('kpiOverlay').textContent = st.paused ? '已暂停' : st.overlays_visible ? '显示中' : '已隐藏';
+  document.getElementById('kpiOverlay').style.color = st.overlays_visible ? '#34d399' : '#c7ad9c';
+  document.getElementById('kpiCT').textContent = '鼠标穿透：' + (st.config.overlay.click_through ? '已开启' : '关闭');
+
+  ['constructed','arena_draft','battlegrounds'].forEach(k => document.getElementById('demo-' + k).classList.remove('active'));
+  const snap=st.snapshot, ov=st.config.overlay;
+  const pending=snap.mode==='ArenaDraft' && snap.arena_draft.draft_mode==='ACTIVE_DRAFT_DECK' && snap.my_deck_count<30;
+  if(pending) document.getElementById('kpiTurn').textContent='等待完整数量';
+  document.getElementById('pauseLabel').textContent=st.paused?'恢复悬浮窗':'暂停悬浮窗';
+  document.getElementById('passLabel').textContent=ov.click_through?'关闭穿透':'开启穿透';
+  document.getElementById('exitPreview').hidden=!snap.is_demo;
+  document.getElementById('panelHint').textContent=!ov.enabled?'已停用全部悬浮窗，请在更多设置中开启。':st.paused?'已暂停全部悬浮窗，按 Ctrl+Shift+H 恢复。':
+    snap.is_demo?'正在预览演示数据。退出预览可恢复实时套牌。':
+    !st.hs_found?'未启动炉石，悬浮窗已隐藏。进入竞技场或对局后按设置自动显示。':
+    '竞技场大厅仅显示右侧套牌，选牌推荐出现在候选牌下方。'+(ov.show_in_background?'最小化游戏时隐藏。':'切出游戏时自动隐藏。');
+  document.querySelectorAll('.panel-toggle').forEach((el,i)=>{
+    const active=ov[el.dataset.key];
+    el.setAttribute('aria-pressed', String(active));
+    el.querySelector('b').textContent=active?(st.panels[i]?'显示中':'已开启'):'已关闭';
+    el.onclick=()=>doAction({action:'save_overlay',[el.dataset.key]:!active});
+  });
+  const inMatch=['ArenaMatch','Constructed'].includes(snap.mode);
+  const showDeck=inMatch || (snap.mode==='ArenaDraft' && snap.my_deck_remaining.length>0);
+  document.getElementById('deckNow').hidden=!showDeck;
+  if(showDeck){
+    document.getElementById('deckNowTitle').textContent=(snap.is_demo?'预览 · ':'')+(snap.my_deck_name || '当前套牌');
+    const cards=snap.my_deck_remaining;
+    const row=(c,badge)=>'<div class="tracker-row"><i>'+c.cost+'</i>'+escapeHtml(c.name||c.card_id||'未识别卡牌')+'<b>'+badge+'</b></div>';
+    const heading=(label,n,hint)=>'<div class="tracker-section">'+label+' · '+n+' 张<small>'+hint+'</small></div>';
+    const list=document.getElementById('deckNowList');
+    document.getElementById('deckNowCount').textContent=inMatch?'本局记牌':pending?cards.length+' 种 · 数量待补齐':'合计 '+snap.my_deck_count+' 张';
+    if(inMatch){
+      const missing=snap.my_deck_count-cards.reduce((n,c)=>n+c.remaining,0);
+      list.innerHTML=heading('剩余卡牌',snap.my_deck_count,'单抽概率')+cards.map(c=>row(c,'×'+c.remaining+' · '+Math.round(c.draw_prob_pct)+'%')).join('')+
+        (missing>0?'<span>还有 '+missing+' 张未识别</span>':'')+
+        heading('手牌',snap.my_hand.length,'从左到右')+snap.my_hand.map(c=>row(c,'')).join('')+
+        heading('已打出',snap.my_played_cards.reduce((n,c)=>n+c.total,0),'最近优先')+snap.my_played_cards.map(c=>row(c,'×'+c.total)).join('');
+    }else{
+      list.innerHTML=cards.map(c=>row(c,pending?'':'×'+c.remaining)).join('');
+    }
+  }
+  if (snap.is_demo) {
+    if (st.snapshot.mode === 'ArenaDraft') document.getElementById('demo-arena_draft').classList.add('active');
+    else if (st.snapshot.mode === 'Battlegrounds') document.getElementById('demo-battlegrounds').classList.add('active');
+    else if (st.snapshot.mode === 'Constructed' || st.snapshot.mode === 'ArenaMatch') document.getElementById('demo-constructed').classList.add('active');
+
+  }
+  document.getElementById('adviceHeadline').textContent = st.advice.headline || '--';
+  document.getElementById('adviceSummary').textContent = st.advice.summary || '--';
+  document.getElementById('adviceModeTag').textContent = st.snapshot.mode_detail || '';
+  document.getElementById('adviceSteps').innerHTML = (st.advice.steps || []).map((s, i) =>
+    `<div style="background:rgba(27,17,22,0.85);padding:9px 12px;border-radius:8px;border-left:3px solid #f2c96b;font-size:13.5px">${escapeHtml(s)}</div>`
+  ).join('');
+  document.getElementById('statusLog').textContent = [st.snapshot.log_status,st.dashboard_log].filter(Boolean).join('\n');
+
+  // 同步竞技场 3 选 1 卡片选取率
+  if (st.snapshot.arena_draft && st.snapshot.arena_draft.hero_class) {
+    selectedArenaClass = st.snapshot.arena_draft.hero_class;
+    renderClassPills();
+  }
+  const picked = (st.snapshot.arena_draft && st.snapshot.arena_draft.picked_cards) || [];
+  document.getElementById('arenaPickedNum').textContent = pending ? '数量待确认' : picked.length+' 张';
+  renderArenaCurve(st.snapshot.arena_draft ? st.snapshot.arena_draft.deck_curve : [0,0,0,0,0,0,0,0]);
+  document.getElementById('arenaPickedList').innerHTML = picked.length
+    ? picked.map(c => `<span class="deck-chip"><span class="mana-gem" style="width:20px;height:20px;font-size:11px">${c.cost}</span>${escapeHtml(c.name)}</span>`).join('')
+    : '<span style="color:#b99d90;font-size:12.5px">尚未选牌，在上方点击“选定加入套牌”后会实时累积在这里</span>';
+
+  document.getElementById('pickStatsHint').textContent = st.pick_stats || '同步选取率中';
+  const pickMode = document.getElementById('pickMode');
+  if (document.activeElement !== pickMode) pickMode.value = st.config.overlay.underground_stats ? 'underground' : 'normal';
+  const rateText = n => n ? (100*n.picked/n.offered).toFixed(1)+'% · '+n.picked+'/'+n.offered : '暂无样本';
+  const picks = st.advice.arena_picks || [];
+  for (let i = 0; i < 3; i++) {
+    const slotEl = document.getElementById('arenaSlot' + i);
+    const box = document.getElementById('arenaScore' + i);
+    const p = picks.find(pick => pick.slot === i);
+    slotEl.classList.toggle('recommended', !!(p && p.recommended));
+    const inp = document.getElementById('arenaInput' + i);
+    if (document.activeElement !== inp && (!inp.value || inp.value === inp.dataset.synced)) {
+      inp.value = p?.card.name || '';
+      inp.dataset.synced = inp.value;
+    }
+    if (p) {
+      box.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <div style="display:flex;align-items:center;gap:8px">
+            <span class="mana-gem">${p.card.cost}</span>
+            <span style="font-size:15px;font-weight:700">${escapeHtml(p.card.name)}</span>
+          </div>
+          ${p.recommended ? '<span class="tier-badge">★ 推荐</span>' : ''}
+        </div>
+        <div class="rate-big">${p.counts ? (100*p.counts.picked/p.counts.offered).toFixed(1)+'%' : '—'} <span style="font-size:13px;font-weight:600">全职业选取率</span></div>
+        <div style="font-size:12.5px;color:#ffdc95">${p.counts ? '选中 '+p.counts.picked+' / 出现 '+p.counts.offered+' 次' : '暂无全职业样本'}</div>
+        <div style="font-size:12.5px;color:#a8dccc">本职业选取率 ${rateText(p.class_counts)}</div>
+      `;
+    } else {
+      box.innerHTML = `<div style="color:#b99d90;font-size:13px;padding:18px 0">等待识别，也可以输入卡名查看推荐</div>`;
+    }
+  }
+
+  // 卡组信息与每日任务
+  document.getElementById('loadedDeckInfo').textContent = st.snapshot.my_deck_name
+    ? pending ? '竞技场套牌 · 等待完整数量' : `当前已加载：${st.snapshot.my_deck_name}（剩余 ${st.snapshot.my_deck_count} 张）`
+    : '当前牌库：等待导入';
+
+  document.getElementById('questList').innerHTML = (st.config.quests || []).map(q => {
+    const pct = q.target > 0 ? Math.min(100, Math.round((q.current / q.target) * 100)) : 0;
+    return `
+      <div class="quest-item">
+        <div class="q-bar-wrap">
+          <div style="display:flex;justify-content:space-between;font-size:13.5px;font-weight:600">
+            <span>${q.completed ? '✅ ' : ''}${escapeHtml(q.name)}</span>
+            <span style="color:${q.completed ? '#34d399' : '#f2c96b'}">${q.current} / ${q.target}</span>
+          </div>
+          <div class="q-bar-bg"><div class="q-bar-fill" style="width:${pct}%"></div></div>
+        </div>
+        <button class="btn-ghost" style="padding:5px 10px;font-size:12px" onclick="doAction({action:'delete_quest', id:'${q.id}'})">删除</button>
+      </div>
+    `;
+  }).join('');
+
+  // 首次同步表单配置值（不覆盖用户正在编辑的输入框）
+  document.getElementById('ovEnabled').checked = ov.enabled;
+  document.getElementById('ovBackground').checked = !!ov.show_in_background;
+  document.getElementById('ovHover').checked = !!ov.hover_preview;
+  document.getElementById('ovMulligan').checked = !!ov.show_mulligan;
+  document.getElementById('ovAutoArena').checked = !!ov.auto_arena;
+  document.getElementById('ovShowLeft').checked = ov.show_left;
+  document.getElementById('ovShowRight').checked = ov.show_right;
+  document.getElementById('ovShowDraft').checked = ov.show_draft_scores;
+  if (!cfgHydrated) {
+    cfgHydrated = true;
+    const ov = st.config.overlay;
+    document.getElementById('ovScale').value = Math.round((ov.ui_scale || 1.0) * 100);
+    document.getElementById('ovWidth').value = ov.left_width || 320;
+    document.getElementById('ovOpacity').value = Math.round((ov.opacity || 0.92) * 100);
+    onOverlaySlider();
+    document.getElementById('ovAutoDock').checked = !!ov.auto_dock;
+    document.getElementById('ovClickThrough').checked = !!ov.click_through;
+    const llm = st.config.llm;
+    selectedProvider = llm.provider || 'deepseek';
+    updateProviderCards();
+    document.getElementById('llmEnabled').checked = !!llm.enabled;
+    document.getElementById('llmAuto').checked = !!llm.auto_analyze_turn;
+    document.getElementById('llmUrl').value = llm.base_url || '';
+    document.getElementById('llmModel').value = llm.model || '';
+    document.getElementById('llmVision').value = llm.vision_model || '';
+    document.getElementById('llmKey').value = llm.api_key || '';
+  } else {
+    document.getElementById('ovClickThrough').checked = !!st.config.overlay.click_through;
+  }
+}
+
+function renderArenaCurve(curve) {
+  const max = Math.max(1, ...curve);
+  const labels = ['0','1','2','3','4','5','6','7+'];
+  document.getElementById('arenaCurve').innerHTML = curve.map((n, i) => {
+    const h = n > 0 ? Math.max(10, Math.round((n / max) * 56)) : 4;
+    return `<div class="curve-col"><div class="curve-num">${n||''}</div><div class="curve-bar" style="height:${h}px;opacity:${n>0?1:0.25}"></div><div class="curve-lbl">${labels[i]}</div></div>`;
+  }).join('');
+}
+
+function onArenaSearch(slot) {
+  clearTimeout(searchTimers[slot]);
+  const q = document.getElementById('arenaInput' + slot).value.trim();
+  const box = document.getElementById('suggest' + slot);
+  if (!q) { box.style.display = 'none'; return; }
+  searchTimers[slot] = setTimeout(async () => {
+    const r = await fetch(`/api/cards/search?q=${encodeURIComponent(q)}&class=${encodeURIComponent(selectedArenaClass)}`);
+    const j = await r.json();
+    if (!j.items || !j.items.length) { box.style.display = 'none'; return; }
+    box.innerHTML = j.items.map(c => `
+      <div class="suggest-item" onmousedown="chooseSuggest(${slot}, '${c.id}', '${escapeJs(c.name)}')">
+        <span class="mana-gem">${c.cost}</span>
+        <div style="flex:1;min-width:0">
+          <div style="font-weight:700;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(c.name)}</div>
+          <div style="font-size:11.5px;color:#c7ad9c;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(c.text || c.card_type)}</div>
+        </div>
+      </div>
+    `).join('');
+    box.style.display = 'block';
+  }, 120);
+}
+
+function chooseSuggest(slot, cardId, name) {
+  arenaSelectedIds[slot] = cardId;
+  document.getElementById('arenaInput' + slot).value = name;
+  document.getElementById('suggest' + slot).style.display = 'none';
+  evalArenaInputs();
+}
+
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.search-wrap')) {
+    [0,1,2].forEach(i => document.getElementById('suggest' + i).style.display = 'none');
+  }
+});
+
+function evalArenaInputs() {
+  const cards = [0,1,2].map(i => {
+    const val = document.getElementById('arenaInput' + i).value.trim();
+    return val || arenaSelectedIds[i];
+  });
+  doAction({ action: 'arena_eval', hero_class: selectedArenaClass, cards });
+}
+
+function pickArenaSlot(slot) {
+  doAction({ action: 'arena_pick', slot }).then(() => {
+    arenaSelectedIds = ['', '', ''];
+    [0,1,2].forEach(i => document.getElementById('arenaInput' + i).value = '');
+  });
+}
+
+function resetArena() {
+  arenaSelectedIds = ['', '', ''];
+  [0,1,2].forEach(i => document.getElementById('arenaInput' + i).value = '');
+  doAction({ action: 'arena_reset', hero_class: selectedArenaClass });
+}
+
+function importDeck() {
+  const txt = document.getElementById('deckTextarea').value;
+  doAction({ action: 'import_deck', deck_text: txt });
+}
+
+function addQuest() {
+  const name = document.getElementById('qName').value.trim();
+  const quest_type = document.getElementById('qType').value;
+  const target = parseInt(document.getElementById('qTarget').value || '10', 10);
+  doAction({ action: 'add_quest', name, quest_type, target }).then(j => {
+    if (j && j.ok) document.getElementById('qName').value = '';
+  });
+}
+
+function onOverlaySlider() {
+  document.getElementById('ovScaleVal').textContent = document.getElementById('ovScale').value + '%';
+  document.getElementById('ovWidthVal').textContent = document.getElementById('ovWidth').value;
+  document.getElementById('ovOpacityVal').textContent = document.getElementById('ovOpacity').value + '%';
+}
+
+function saveOverlay() {
+  doAction({
+    action: 'save_overlay',
+    ui_scale: parseInt(document.getElementById('ovScale').value, 10) / 100.0,
+    side_width: parseInt(document.getElementById('ovWidth').value, 10),
+    opacity: parseInt(document.getElementById('ovOpacity').value, 10) / 100.0,
+    auto_dock: document.getElementById('ovAutoDock').checked,
+    show_in_background: document.getElementById('ovBackground').checked,
+    click_through: document.getElementById('ovClickThrough').checked,
+    show_left: document.getElementById('ovShowLeft').checked,
+    show_right: document.getElementById('ovShowRight').checked,
+    show_draft_scores: document.getElementById('ovShowDraft').checked
+  });
+}
+
+function selectProvider(p) {
+  selectedProvider = p;
+  updateProviderCards();
+  const preset = PRESETS[p];
+  if (preset) {
+    document.getElementById('llmUrl').value = preset.url;
+    document.getElementById('llmModel').value = preset.model;
+    document.getElementById('llmVision').value = preset.vision;
+  }
+}
+
+function updateProviderCards() {
+  document.querySelectorAll('.provider-card').forEach(el => {
+    el.classList.toggle('active', el.dataset.prov === selectedProvider);
+  });
+}
+
+function toggleKeyVis() {
+  const inp = document.getElementById('llmKey');
+  inp.type = inp.type === 'password' ? 'text' : 'password';
+}
+
+function saveLlm() {
+  return doAction({
+    action: 'save_llm',
+    enabled: document.getElementById('llmEnabled').checked,
+    auto_analyze_turn: document.getElementById('llmAuto').checked,
+    provider: selectedProvider,
+    base_url: document.getElementById('llmUrl').value,
+    model: document.getElementById('llmModel').value,
+    vision_model: document.getElementById('llmVision').value,
+    api_key: document.getElementById('llmKey').value
+  });
+}
+
+function escapeHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+function escapeJs(s) {
+  return String(s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+renderClassPills();
+pollState();
+setInterval(pollState, 1200);
+</script>
+</body>
+</html>

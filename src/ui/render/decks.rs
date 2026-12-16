@@ -1,0 +1,851 @@
+//! 两侧共用版式。标题与牌行共用同一套逻辑坐标，折叠、滚动后同步更新悬停区域。
+use super::*;
+mod stats;
+pub use stats::counter_detail;
+const HEAD: f32 = 44.;
+const BAR: f32 = 28.;
+const STEP: f32 = 27.;
+const MIN_STEP: f32 = 20.;
+const PAD: f32 = 5.;
+
+#[derive(Default)]
+pub struct Panel {
+    folded: [bool; 3],
+    start: [usize; 3],
+    regions: Vec<Region>,
+    context: Option<(GameMode, bool)>,
+}
+struct Region {
+    slot: usize,
+    top: f32,
+    bottom: f32,
+    limit: usize,
+}
+
+impl Panel {
+    pub fn begin_draw(&mut self) {
+        self.regions.clear();
+    }
+    pub fn prepare(&mut self, s: &GameSnapshot) {
+        let key = (s.mode, s.is_demo);
+        if self.context != Some(key) {
+            *self = Self {
+                context: Some(key),
+                ..Default::default()
+            };
+        }
+    }
+    pub fn interact(&mut self, y: f32, delta: i32) -> bool {
+        let Some(r) = self.regions.iter().find(|r| y >= r.top && y < r.bottom) else {
+            return false;
+        };
+        let i = r.slot;
+        if delta == 0 {
+            if y >= r.top + BAR {
+                return false;
+            }
+            self.folded[i] = !self.folded[i];
+            self.start[i] = 0;
+        } else {
+            if r.limit == 0 {
+                return false;
+            }
+            self.start[i] = self.start[i]
+                .saturating_add_signed(if delta > 0 { -3 } else { 3 })
+                .min(r.limit);
+        }
+        true
+    }
+    fn rows(&self, s: &GameSnapshot, left: bool) -> [usize; 3] {
+        let len = if left {
+            [0, 0, s.opp_played_cards.len().max(1)]
+        } else if s.mode == GameMode::ArenaDraft {
+            [s.my_deck_remaining.len().max(1), 0, 0]
+        } else {
+            [
+                (s.my_deck_remaining.len() + usize::from(s.unidentified_deck_count() > 0)).max(1),
+                s.my_hand.len().max(1),
+                s.my_played_cards.len().max(1),
+            ]
+        };
+        std::array::from_fn(|i| if self.folded[i] { 0 } else { len[i] })
+    }
+    fn fixed(&self, s: &GameSnapshot, left: bool) -> f32 {
+        HEAD + PAD
+            + stats::height(s, left)
+            + if left {
+                BAR * 2.
+                    + if self.folded[0] { 0. } else { 48. }
+                    + if s.opp_secrets.is_empty() {
+                        0.
+                    } else {
+                        BAR + if self.folded[1] {
+                            0.
+                        } else {
+                            22. * s.opp_secrets.len() as f32
+                        }
+                    }
+            } else if s.mode == GameMode::ArenaDraft {
+                BAR + if s.my_deck_remaining.is_empty() || self.folded[0] {
+                    0.
+                } else {
+                    56.
+                }
+            } else {
+                BAR * 3.
+            }
+    }
+    pub fn ideal_height(&self, s: &GameSnapshot, left: bool) -> f32 {
+        self.fixed(s, left) + STEP * self.rows(s, left).iter().sum::<usize>() as f32
+    }
+    fn layout(&self, s: &GameSnapshot, left: bool, h: f32) -> ([usize; 3], f32) {
+        let rows = self.rows(s, left);
+        let avail = (h - self.fixed(s, left)).max(1.);
+        let mut visible = rows;
+        let max = ((avail / MIN_STEP) as usize).max(rows.iter().filter(|&&n| n > 0).count());
+        while visible.iter().sum::<usize>() > max {
+            let idx = (0..3).max_by_key(|&i| visible[i]).unwrap();
+            visible[idx] -= 1;
+        }
+        let step = (avail / visible.iter().sum::<usize>().max(1) as f32).min(STEP);
+        (visible, step)
+    }
+}
+
+fn cream() -> D2D1_COLOR_F {
+    rgba(255, 239, 205, 1.)
+}
+fn gold() -> D2D1_COLOR_F {
+    rgba(244, 197, 119, 1.)
+}
+fn muted() -> D2D1_COLOR_F {
+    rgba(190, 181, 188, 1.)
+}
+fn line(rt: &ID2D1RenderTarget, a: (f32, f32), b: (f32, f32), width: f32, c: D2D1_COLOR_F) {
+    if let Some(color) = brush(rt, c) {
+        unsafe {
+            rt.DrawLine(
+                D2D_POINT_2F { x: a.0, y: a.1 },
+                D2D_POINT_2F { x: b.0, y: b.1 },
+                &color,
+                width,
+                None,
+            );
+        }
+    }
+}
+fn emblem(rt: &ID2D1RenderTarget, x: f32, y: f32, left: bool, cls: &str) {
+    let (tint, _) = class_banner_colors(cls);
+    fill_round_rect(rt, x - 15., y - 15., 30., 30., 15., rgba(15, 12, 21, 1.));
+    fill_round_rect(rt, x - 13., y - 13., 26., 26., 13., tint);
+    stroke_round_rect(rt, x - 14., y - 14., 28., 28., 14., 1.1, gold());
+    if left {
+        for sign in [-1., 1.] {
+            for a in [-1., 1.] {
+                line(rt, (x + a * 9., y), (x + a * 3., y + sign * 5.), 1.3, cream());
+            }
+            line(rt, (x - 3., y + sign * 5.), (x + 3., y + sign * 5.), 1.3, cream());
+        }
+        fill_round_rect(rt, x - 3., y - 3., 6., 6., 3., gold());
+    } else {
+        stroke_round_rect(rt, x - 6., y - 7.5, 10., 13., 1.6, 1.3, cream());
+        line(rt, (x - 3., y + 8.), (x + 7., y + 8.), 1.4, gold());
+        line(rt, (x + 7., y + 8.), (x + 7., y - 5.), 1.4, gold());
+        fill_round_rect(rt, x - 3., y - 3., 4., 4., 2., gold());
+    }
+}
+pub(super) fn shorten(s: &str, limit: usize) -> std::borrow::Cow<'_, str> {
+    if s.chars().count() <= limit {
+        s.into()
+    } else {
+        format!("{}…", s.chars().take(limit.saturating_sub(1)).collect::<String>()).into()
+    }
+}
+fn header(rt: &ID2D1RenderTarget, res: &D2dResources, s: &GameSnapshot, w: f32, left: bool) {
+    let draft = s.mode == GameMode::ArenaDraft;
+    let (cls, name) = if left {
+        (&s.opp_class, &s.opp_class_cn)
+    } else if draft {
+        (&s.arena_draft.hero_class, &s.arena_draft.hero_name)
+    } else {
+        (&s.my_class, &s.my_class_cn)
+    };
+    let side = if left {
+        "对手"
+    } else if draft {
+        "竞技场"
+    } else {
+        "我方"
+    };
+    let title = if cls.is_empty() || name.is_empty() || name == "未知职业" {
+        format!("{side}套牌")
+    } else {
+        format!("{side}  ·  {name}")
+    };
+    let color = if left {
+        rgba(92, 34, 51, 1.)
+    } else {
+        rgba(57, 40, 63, 1.)
+    };
+    fill_grad_round_rect(rt, 0., 0., w, HEAD, 0., color, rgba(29, 24, 36, 1.), true);
+    let accent = if left { rgba(242, 117, 122, 1.) } else { gold() };
+    fill_grad_round_rect(rt, 0., 0., w, 2., 0., accent, rgba(201, 127, 66, 0.05), true);
+    emblem(rt, 22., 22., left, cls);
+    let tail = if draft {
+        if s.arena_draft.counts_pending() {
+            format!("{} 种", s.my_deck_remaining.len())
+        } else {
+            format!("{} / 30", s.my_deck_count)
+        }
+    } else if left {
+        format!("牌库  {}", s.opp_deck_count)
+    } else {
+        format!("第 {} 回合", (s.turn + 1) / 2)
+    };
+    let subtitle = if draft {
+        ""
+    } else if left {
+        &s.opp_name
+    } else {
+        &s.my_deck_name
+    };
+    let sub = !subtitle.is_empty() && subtitle != side && subtitle != title;
+    let space = w - 136.;
+    draw_text_shadow(
+        rt,
+        if title.chars().count() as f32 * 15. > space {
+            &res.font_card
+        } else {
+            &res.font_title
+        },
+        &title,
+        44.,
+        1.,
+        space,
+        if sub { 25. } else { HEAD },
+        cream(),
+    );
+    if sub {
+        draw_text(
+            rt,
+            &res.font_small,
+            &shorten(subtitle, (space / 12.) as usize),
+            44.,
+            23.,
+            space,
+            18.,
+            muted(),
+        );
+    }
+    draw_text(rt, &res.font_right, &tail, w - 113., 1., 74., HEAD, accent);
+    for sign in [-1., 1.] {
+        line(
+            rt,
+            (w - 26., 22. - sign * 4.),
+            (w - 18., 22. + sign * 4.),
+            1.55,
+            muted(),
+        );
+    }
+    fill_round_rect(rt, 0., HEAD - 1., w, 1., 0., rgba(211, 156, 126, 0.26));
+}
+fn bar(
+    rt: &ID2D1RenderTarget,
+    res: &D2dResources,
+    panel: &mut Panel,
+    slot: usize,
+    top: f32,
+    w: f32,
+    title: &str,
+    n: i32,
+    hint: &str,
+    accent: D2D1_COLOR_F,
+    body: f32,
+    limit: usize,
+) {
+    let folded = panel.folded[slot];
+    panel.regions.push(Region {
+        slot,
+        top,
+        bottom: top + BAR + body,
+        limit,
+    });
+    let y = top + BAR / 2.;
+    fill_grad_round_rect(
+        rt,
+        0.,
+        top,
+        w,
+        BAR - 1.,
+        0.,
+        rgba(55, 43, 56, 1.),
+        rgba(36, 31, 43, 1.),
+        true,
+    );
+    let (a, b, c) = if folded {
+        ((11., y - 4.), (15., y), (11., y + 4.))
+    } else {
+        ((9., y - 2.), (13., y + 2.), (17., y - 2.))
+    };
+    line(rt, a, b, 1.6, accent);
+    line(rt, b, c, 1.6, accent);
+    draw_text(
+        rt,
+        &res.font_card,
+        &format!("{title}   {n}"),
+        24.,
+        top,
+        w - 110.,
+        BAR,
+        accent,
+    );
+    draw_text(
+        rt,
+        &res.font_right,
+        if folded { "展开" } else { hint },
+        w - 98.,
+        top,
+        88.,
+        BAR,
+        muted(),
+    );
+}
+fn curve(rt: &ID2D1RenderTarget, res: &D2dResources, s: &GameSnapshot, w: f32, y: f32) {
+    let step = (w - 14.) / 8.;
+    let max = (*s.my_deck_curve.iter().max().unwrap()).max(1) as f32;
+    for (i, &n) in s.my_deck_curve.iter().enumerate() {
+        let x = 7. + i as f32 * step;
+        let h = n as f32 / max * 19.;
+        let active = rgba(137, 205, 255, 1.);
+        fill_grad_round_rect(
+            rt,
+            x + 4.,
+            y + 35. - h,
+            step - 8.,
+            h.max(1.),
+            1.5,
+            if n > 0 { active } else { rgba(80, 71, 87, 1.) },
+            rgba(56, 102, 201, 1.),
+            false,
+        );
+        if n > 0 {
+            draw_text(
+                rt,
+                &res.font_center_bold,
+                &n.to_string(),
+                x,
+                y + 18. - h,
+                step,
+                17.,
+                cream(),
+            );
+        }
+        draw_text(
+            rt,
+            &res.font_center_bold,
+            if i == 7 {
+                "7+"
+            } else {
+                ["0", "1", "2", "3", "4", "5", "6"][i]
+            },
+            x,
+            y + 35.,
+            step,
+            19.,
+            muted(),
+        );
+    }
+}
+fn hand(
+    rt: &ID2D1RenderTarget,
+    res: &D2dResources,
+    tiles: &mut TileRenderer<'_>,
+    s: &GameSnapshot,
+    w: f32,
+    y: f32,
+) {
+    let count = s.opp_hand.len().max(10);
+    let pitch = (w - 12.) / count as f32;
+    for i in 0..count {
+        let x = 6. + pitch * i as f32 + 1.;
+        let cw = pitch - 2.;
+        let Some(c) = s.opp_hand.get(i) else {
+            stroke_round_rect(
+                rt,
+                x + 1.,
+                y + 6.,
+                cw - 2.,
+                34.,
+                3.,
+                0.8,
+                rgba(139, 119, 153, 0.28),
+            );
+            continue;
+        };
+        let col = if c.is_coin {
+            gold()
+        } else if c.is_created {
+            rgba(218, 155, 255, 1.)
+        } else if !c.known_name.is_empty() {
+            rgba(132, 222, 203, 1.)
+        } else {
+            rgba(154, 184, 234, 1.)
+        };
+        let bg = if c.is_created {
+            rgba(99, 62, 126, 1.)
+        } else if c.is_coin {
+            rgba(122, 84, 36, 1.)
+        } else {
+            rgba(56, 79, 116, 1.)
+        };
+        fill_grad_round_rect(rt, x, y + 5., cw, 36., 3., bg, rgba(30, 24, 40, 1.), false);
+        stroke_round_rect(rt, x + 0.5, y + 5.5, cw - 1., 35., 3., 1., col);
+        let mark = if c.is_coin {
+            "币".into()
+        } else if c.drawn_turn <= 0 {
+            "起".into()
+        } else {
+            format!("{}", (c.drawn_turn + 1) / 2)
+        };
+        draw_text_shadow(rt, &res.font_center_bold, &mark, x, y + 4., cw, 30., cream());
+        let mid = x + cw * 0.5;
+        if c.is_created {
+            draw_text(rt, &res.font_center_bold, "✦", x, y + 23., cw, 16., col);
+        } else {
+            line(rt, (mid - 4., y + 32.), (mid + 4., y + 32.), 1.4, col);
+        }
+        if !c.known_id.is_empty() {
+            tiles.hits.push(CardHit {
+                id: c.known_id.clone(),
+                rect: D2D_RECT_F {
+                    left: x,
+                    top: y + 5.,
+                    right: x + cw,
+                    bottom: y + 41.,
+                },
+            });
+        }
+    }
+}
+
+pub(super) fn row(
+    rt: &ID2D1RenderTarget,
+    res: &D2dResources,
+    tiles: &mut TileRenderer<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    card: &DeckCardView,
+    prob: bool,
+) {
+    tiles.hits.push(CardHit {
+        id: card.card_id.clone(),
+        rect: D2D_RECT_F {
+            left: x,
+            right: x + w,
+            top: y,
+            bottom: y + h,
+        },
+    });
+    let rarity = rarity_color(&card.rarity);
+    let ink = rgba(31, 27, 38, 1.);
+    let prob_w = if prob { 41. } else { 0. };
+    let end = x + w - prob_w;
+    let art_w = (h * 4.7).min(w * 0.56);
+    let art_x = end - art_w;
+    fill_round_rect(rt, x, y, w, h, 0., ink);
+    if let Some(bmp) = get_card_tile_bitmap(rt, tiles, &card.card_id) {
+        let size = unsafe { bmp.GetSize() };
+        let ratio = (art_w / size.width).max(h / size.height);
+        let dx = ((size.width - art_w / ratio) * 0.5).max(0.);
+        let dy = ((size.height - h / ratio) * 0.5).max(0.);
+        let src = D2D_RECT_F {
+            left: dx,
+            right: size.width - dx,
+            top: dy,
+            bottom: size.height - dy,
+        };
+        let dst = D2D_RECT_F {
+            left: art_x,
+            top: y,
+            right: end,
+            bottom: y + h,
+        };
+        unsafe {
+            rt.DrawBitmap(
+                bmp,
+                Some(&dst),
+                1.,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                Some(&src),
+            );
+        }
+        fill_grad_round_rect(
+            rt,
+            art_x - 1.,
+            y,
+            art_w * 0.60 + 1.,
+            h,
+            0.,
+            ink,
+            rgba(31, 27, 38, 0.04),
+            true,
+        );
+    } else {
+        fill_grad_round_rect(
+            rt,
+            art_x,
+            y,
+            art_w,
+            h,
+            0.,
+            ink,
+            D2D1_COLOR_F { a: 0.22, ..rarity },
+            true,
+        );
+    }
+    let mana = 29.;
+    fill_grad_round_rect(
+        rt,
+        x,
+        y,
+        mana,
+        h,
+        0.,
+        rgba(55, 123, 192, 1.),
+        rgba(32, 61, 120, 1.),
+        false,
+    );
+    fill_round_rect(rt, x, y, 2.5, h, 0., rarity);
+    draw_text_shadow(
+        rt,
+        &res.font_center_bold,
+        &card.cost.to_string(),
+        x + 1.,
+        y,
+        mana,
+        h,
+        rgba(247, 252, 255, 1.),
+    );
+    let count = if prob { card.remaining } else { card.total };
+    let badge = if count == 0 {
+        "?".into()
+    } else if count > 1 {
+        count.to_string()
+    } else if card.rarity.eq_ignore_ascii_case("LEGENDARY") {
+        "★".into()
+    } else if card.created {
+        "✦".into()
+    } else {
+        String::new()
+    };
+    let reserved = if badge.is_empty() { 0. } else { 24. };
+    if !badge.is_empty() {
+        fill_grad_round_rect(
+            rt,
+            end - 31.,
+            y,
+            31.,
+            h,
+            0.,
+            rgba(12, 8, 17, 0.),
+            rgba(12, 8, 17, 0.98),
+            true,
+        );
+        draw_text_shadow(
+            rt,
+            &res.font_center_bold,
+            &badge,
+            end - 23.,
+            y,
+            23.,
+            h,
+            if badge == "✦" {
+                rgba(223, 168, 255, 1.)
+            } else {
+                gold()
+            },
+        );
+    }
+    if prob {
+        draw_text(
+            rt,
+            &res.font_right,
+            &format!("{:.0}%", card.draw_prob_pct),
+            end,
+            y,
+            prob_w - 5.,
+            h,
+            rgba(155, 201, 232, 1.),
+        );
+    }
+    let available = w - 37. - prob_w - reserved;
+    let font = if card.name.chars().count() as f32 * 14. > available {
+        &res.font_section
+    } else {
+        &res.font_card
+    };
+    draw_text_shadow(
+        rt,
+        font,
+        &shorten(&card.name, (available / 12.5) as usize),
+        x + 35.,
+        y,
+        available.max(24.),
+        h,
+        rgba(255, 249, 235, 1.),
+    );
+}
+
+pub(super) fn render(
+    rt: &ID2D1RenderTarget,
+    res: &D2dResources,
+    tiles: &mut TileRenderer<'_>,
+    s: &GameSnapshot,
+    w: f32,
+    h: f32,
+    left: bool,
+) -> Result<(), windows::core::Error> {
+    unsafe {
+        rt.BeginDraw();
+        rt.Clear(Some(&rgba(19, 16, 26, 1.)));
+    }
+    header(rt, res, s, w, left);
+    let draft = s.mode == GameMode::ArenaDraft;
+    let (visible, step) = tiles.panel.layout(s, left, h);
+    let rows = tiles.panel.rows(s, left);
+    let mut y = HEAD;
+    if !draft {
+        stats::ribbon(rt, res, tiles, s, left, w, y);
+        y += stats::height(s, left);
+    }
+    let mut hand_cards = vec![];
+    if left {
+        let mana = format!("{} / {} 费", s.opp_mana, s.opp_max_mana);
+        let hp = if s.opp_hero_armor > 0 {
+            format!("♥ {}+{}", s.opp_hero_hp, s.opp_hero_armor)
+        } else {
+            format!("♥ {}", s.opp_hero_hp)
+        };
+        let body = if tiles.panel.folded[0] { 0. } else { 48. };
+        bar(
+            rt,
+            res,
+            tiles.panel,
+            0,
+            y,
+            w,
+            "手牌",
+            s.opp_hand.len() as i32,
+            &mana,
+            rgba(253, 168, 165, 1.),
+            body,
+            0,
+        );
+        if body > 0. {
+            draw_text(
+                rt,
+                &res.font_right,
+                &hp,
+                (w - 159.).max(98.),
+                y,
+                (w - 181.).min(76.),
+                BAR,
+                rgba(255, 167, 163, 1.),
+            );
+            hand(rt, res, tiles, s, w, y + BAR);
+        }
+        y += BAR + body;
+        if !s.opp_secrets.is_empty() {
+            let body = if tiles.panel.folded[1] {
+                0.
+            } else {
+                s.opp_secrets.len() as f32 * 22.
+            };
+            bar(
+                rt,
+                res,
+                tiles.panel,
+                1,
+                y,
+                w,
+                "奥秘",
+                s.opp_secrets.len() as i32,
+                "悬停看候选",
+                rgba(222, 164, 255, 1.),
+                body,
+                0,
+            );
+            y += BAR;
+            if body > 0. {
+                for secret in &s.opp_secrets {
+                    let names = &secret.possible_names;
+                    let count = names.len();
+                    let mut shown = count.min(3);
+                    while shown > 1 && names[..shown].join(" / ").chars().count() as f32 * 12. > w - 76. {
+                        shown -= 1;
+                    }
+                    let label = if count == 0 {
+                        "待确认".into()
+                    } else {
+                        names[..shown].join(" / ")
+                    };
+                    draw_text(
+                        rt,
+                        &res.font_small,
+                        &shorten(&label, ((w - 76.) / 12.) as usize),
+                        12.,
+                        y,
+                        w - 76.,
+                        22.,
+                        cream(),
+                    );
+                    if count > shown {
+                        draw_text(
+                            rt,
+                            &res.font_right,
+                            &format!("+{}", count - shown),
+                            w - 60.,
+                            y,
+                            48.,
+                            22.,
+                            rgba(222, 164, 255, 1.),
+                        );
+                    }
+                    if count > 0 {
+                        tiles.hits.push(CardHit {
+                            id: format!("secret:{}:{}", secret.entity_id, count),
+                            rect: D2D_RECT_F {
+                                left: 0.,
+                                top: y,
+                                right: w,
+                                bottom: y + 22.,
+                            },
+                        });
+                    }
+                    y += 22.;
+                }
+            }
+        }
+    } else if draft && !s.my_deck_remaining.is_empty() && !tiles.panel.folded[0] {
+        curve(rt, res, s, w, y);
+        y += 56.;
+    } else if !draft {
+        hand_cards.extend(s.my_hand.iter().map(DeckCardView::from));
+    }
+    let unknown = if !left && !draft {
+        s.unidentified_deck_count()
+    } else {
+        0
+    };
+    for i in 0..3 {
+        if (left && i != 2) || (draft && i != 0) {
+            continue;
+        }
+        let cards = match i {
+            0 => &s.my_deck_remaining,
+            1 => &hand_cards,
+            _ if left => &s.opp_played_cards,
+            _ => &s.my_played_cards,
+        };
+        let count = match i {
+            0 if draft => cards.len() as i32,
+            0 => s.my_deck_count,
+            1 => cards.len() as i32,
+            _ => cards.iter().map(|c| c.total).sum(),
+        };
+        let (title, desc, accent) = match i {
+            0 if draft => (
+                "卡牌种类",
+                if s.arena_draft.counts_pending() {
+                    "数量待确认"
+                } else if s.arena_draft.draft_mode == "DRAFTING" {
+                    "选牌中"
+                } else {
+                    "竞技场"
+                },
+                gold(),
+            ),
+            0 => ("剩余卡牌", "单抽概率", rgba(152, 207, 255, 1.)),
+            1 => ("手牌", "从左到右", rgba(125, 224, 195, 1.)),
+            _ if left => ("已见卡牌", "按费用", gold()),
+            _ => ("已打出", "最近优先", gold()),
+        };
+        let limit = rows[i].saturating_sub(visible[i]);
+        let start = tiles.panel.start[i].min(limit);
+        tiles.panel.start[i] = start;
+        let hint = if limit > 0 {
+            format!("{}–{} / {} ↕", start + 1, start + visible[i], rows[i])
+        } else {
+            desc.into()
+        };
+        let body = step * visible[i] as f32;
+        bar(
+            rt,
+            res,
+            tiles.panel,
+            i,
+            y,
+            w,
+            title,
+            count,
+            &hint,
+            accent,
+            body,
+            limit,
+        );
+        y += BAR;
+        for j in start..start + visible[i] {
+            if let Some(card) = cards.get(j) {
+                let mut adjusted;
+                let card = if draft && s.arena_draft.counts_pending() {
+                    adjusted = card.clone();
+                    adjusted.total = 0;
+                    &adjusted
+                } else {
+                    card
+                };
+                row(
+                    rt,
+                    res,
+                    tiles,
+                    PAD,
+                    y,
+                    w - PAD * 2.,
+                    step - 1.,
+                    card,
+                    i == 0 && !draft,
+                );
+            } else {
+                let msg = if unknown > 0 && i == 0 {
+                    format!("还有 {unknown} 张未识别")
+                } else if draft && !s.arena_draft.team_clicks.is_empty() {
+                    "正在核对团队卡牌".into()
+                } else if draft && s.arena_draft.team_preview {
+                    "确认团队后同步套牌".into()
+                } else if draft {
+                    "等待选择第一张牌".into()
+                } else if i == 0 {
+                    "牌库已空".into()
+                } else if i == 1 {
+                    "暂无手牌".into()
+                } else {
+                    "本局尚无公开出牌".into()
+                };
+                draw_text(rt, &res.font_small, &msg, 12., y, w - 24., step, muted());
+            }
+            y += step;
+        }
+        if limit > 0 {
+            let thumb = body * visible[i] as f32 / rows[i] as f32;
+            let pos = (body - thumb) * start as f32 / limit as f32;
+            fill_round_rect(rt, w - 3.5, y - body + pos, 2.5, thumb, 1., accent);
+        }
+    }
+    stroke_round_rect(rt, 0.5, 0.5, w - 1., h - 1., 3., 1., rgba(214, 183, 149, 0.3));
+    unsafe { rt.EndDraw(None, None) }
+}
+
+#[cfg(test)]
+mod tests;

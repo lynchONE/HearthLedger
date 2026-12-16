@@ -1,0 +1,21 @@
+# Rust build artifacts, test captures and executable-local data
+/target/
+
+# Runtime data includes personal settings, API keys and WebView2 profiles
+/data/
+**/webview2_cache/
+config.json
+*.log
+*.dmp
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+
+# Local editor and OS state
+/.idea/
+/.vscode/
+Thumbs.db
+Desktop.ini
