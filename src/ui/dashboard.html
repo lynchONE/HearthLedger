@@ -403,6 +403,10 @@
   .switch input { padding:0;border:0 }
   #tab-overview .previews {order:1}
   #tab-overview:has(#exitPreview:not([hidden])) .quick { border-color:var(--gold) }
+  .match-options { display:grid;grid-template-columns:repeat(auto-fit,minmax(235px,1fr));gap:10px 24px;margin:12px 0 }
+  .match-options label, .match-modes label { display:flex;align-items:center;gap:8px;color:#f4dbaf;font-size:13px;cursor:pointer; }
+  .match-options input, .match-modes input { accent-color:#d7a25b; }
+  .match-modes {display:flex;flex-wrap:wrap;gap:10px 19px;margin:14px 0 }
   #deckNow[hidden],button[hidden] {display:none}
   #deckNowList { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:4px 12px; }
   .tracker-section { grid-column:1/-1; color:#f4c36d; font-weight:700; padding:7px 0 3px; border-top:1px solid #775034; }
@@ -617,6 +621,11 @@
             <span style="font-size:12.5px;color:#c7ad9c" id="loadedDeckInfo">当前牌库：等待导入</span>
             <button class="btn-gold" onclick="importDeck()">解析并加载到右侧记牌器</button>
           </div>
+          <div style="margin-top:12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+            <span class="form-hint" id="oppDeckInfo" style="flex:1">实战中可指定本局对手套牌</span>
+            <button class="btn-ghost" id="setOppDeck" onclick="doAction({action:'set_opponent_deck',deck_text:document.getElementById('deckTextarea').value})">将上方代码用于本局对手</button>
+            <button class="btn-ghost" id="clearOppDeck" onclick="doAction({action:'clear_opponent_deck'})">取消指定</button>
+          </div>
         </div>
 
         <div class="card">
@@ -677,6 +686,14 @@
           </div>
         </div>
         <div class="card">
+          <div class="card-title">实战记牌</div>
+          <div class="match-options" id="matchOptions"></div>
+          <div class="form-hint">左边显示整局用时，右边显示当前行动方及本回合已用时间。蓝色为可用水晶，橙色为过载锁定。战场数字按双方仍在场的随从、地标和武器入场先后排列。</div>
+          <div class="form-label" style="margin-top:18px">显示悬浮窗的模式</div>
+          <div class="match-modes" id="matchModes"></div>
+          <div class="form-hint">只影响实战悬浮窗，竞技场选牌、酒馆战棋和手动预览保持原设置。</div>
+        </div>
+        <div class="card">
           <div class="card-title">
             <span>缩放与尺寸</span>
             <span id="screenInfoBadge" style="font-size:12px;color:#d7b997"></span>
@@ -695,7 +712,7 @@
 
           <div class="form-row">
             <div>
-              <div class="form-label">左右侧边栏逻辑宽度 (DIP)</div>
+              <div class="form-label">左侧对手栏宽度 (DIP)</div>
               <div class="form-hint">会自动乘以高分屏缩放倍率，调宽可让长中文卡名与抽率更舒展</div>
             </div>
             <div class="range-wrap">
@@ -704,6 +721,13 @@
             </div>
           </div>
 
+          <div class="form-row">
+            <div class="form-label">右侧己方栏宽度 (DIP)</div>
+            <div class="range-wrap">
+              <input type="range" id="ovRightWidth" min="260" max="440" step="10" value="320" oninput="onOverlaySlider()" onchange="saveOverlay()" />
+              <span class="range-val" id="ovRightWidthVal">320</span>
+            </div>
+          </div>
           <div class="form-row">
             <div>
               <div class="form-label">悬浮窗不透明度</div>
@@ -957,12 +981,21 @@ function renderState(st) {
     el.onclick=()=>doAction({action:'save_overlay',[el.dataset.key]:!active});
   });
   const inMatch=['ArenaMatch','Constructed'].includes(snap.mode);
+  const canSpecify=inMatch && !snap.is_demo;
+  document.getElementById('setOppDeck').disabled=!canSpecify;
+  document.getElementById('clearOppDeck').disabled=!canSpecify || !snap.opponent.specified;
+  document.getElementById('oppDeckInfo').textContent=snap.opponent.specified
+    ? '左侧指定套牌 · '+snap.opponent.forecast.detail+'，新局自动清空'
+    : canSpecify?'仅扣除对手已打出的原牌，剩余张数包含手牌。':'进入传统对战或竞技场实战后可指定对手套牌。';
+  if(inMatch && !snap.is_demo && ov.match_options?.disabled_modes?.includes(snap.table.game_type)) {
+    document.getElementById('panelHint').textContent='当前模式已关闭局内悬浮窗，可在更多设置中重新开启。';
+  }
   const showDeck=inMatch || (snap.mode==='ArenaDraft' && snap.my_deck_remaining.length>0);
   document.getElementById('deckNow').hidden=!showDeck;
   if(showDeck){
     document.getElementById('deckNowTitle').textContent=(snap.is_demo?'预览 · ':'')+(snap.my_deck_name || '当前套牌');
     const cards=snap.my_deck_remaining;
-    const row=(c,badge)=>'<div class="tracker-row"><i>'+c.cost+'</i>'+escapeHtml(c.name||c.card_id||'未识别卡牌')+'<b>'+badge+'</b></div>';
+    const row=(c,badge)=>'<div class="tracker-row"><i>'+(c.cost<0?'?':c.cost)+'</i>'+escapeHtml(c.name||c.card_id||'未识别卡牌')+'<b>'+badge+'</b></div>';
     const heading=(label,n,hint)=>'<div class="tracker-section">'+label+' · '+n+' 张<small>'+hint+'</small></div>';
     const list=document.getElementById('deckNowList');
     document.getElementById('deckNowCount').textContent=inMatch?'本局记牌':pending?cards.length+' 种 · 数量待补齐':'合计 '+snap.my_deck_count+' 张';
@@ -971,10 +1004,40 @@ function renderState(st) {
       const order=snap.deck_order||[];
       const ordered=order.length ? heading('已知牌序',order.length,order.filter(p=>p.label==='库底').length>1?'库底不分先后':'已计入牌库')+
         order.map(p=>row(p.card.card_id?p.card:{cost:'?',name:'牌名未公开'},escapeHtml(p.label)+' · '+escapeHtml(p.source))).join('') : '';
-      list.innerHTML=ordered+heading('剩余卡牌',snap.my_deck_count,'从牌库顶抽一张')+cards.map(c=>row(c,'×'+c.remaining+' · '+Math.round(c.draw_prob_pct)+'%')).join('')+
+      const moves=(side,report,history)=>{
+        const items=(history?report?.history:report?.active)||[];
+        if(!items.length)return '';
+        const hint=history?'最近优先':(report.endless?'无尽疫病 · ':'')+'已计入牌库';
+        return heading(side+(history?'其他去向':'已知在库'),items.reduce((n,r)=>n+r.card.total,0),hint)+items.map(r=>{
+          const label=(r.inferred?'含推断 · ':'')+r.label;
+          const source=[r.turn?'第 '+r.turn+' 回合':'',r.source].filter(Boolean).join(' · ');
+          return row(r.card,'<span title="'+escapeHtml(source)+'">'+escapeHtml(label)+(history?' · '+r.turn+'回合':' ×'+r.card.total)+'</span>');
+        }).join('');
+      };
+      const plays=(label,items,cost)=>heading(label,items.reduce((n,c)=>n+c.total,0),cost?'费用升序':'最近优先')+
+        items.map(c=>row(c,(c.created?'衍生 · ':'')+'×'+c.total)).join('');
+      const grave=(side,items)=>ov.match_options.graveyard && items?.length ?
+        heading(side+'墓地',items.reduce((n,c)=>n+c.total,0),'当前公开卡牌')+
+        items.map(c=>row(c,(c.created?'衍生 · ':'')+'×'+c.total)).join(''):'';
+      const mechanics=(side,stats)=>{
+        if(!ov.match_options.mechanics) return '';
+        const p=stats.progress;
+        const rows=[...p.lines,'已见抽牌 '+p.drawn+' · 治疗 '+p.healed+' · 过载 '+p.overload_total];
+        return '<div class="tracker-section">'+side+'局内统计</div>'+rows.map(v=>'<div class="tracker-row">'+escapeHtml(v)+'</div>').join('');
+      };
+      const specified=snap.opponent.specified?snap.opponent.forecast:null;
+      const board=(label,items)=>(items?.length && snap.table && st.config.overlay.match_options?.board)?
+        heading(label,items.length,'场上状态及进度')+items.map(r=>row(r.kind==='附加'?{...r.card,cost:'·'}:r.card,escapeHtml([ov.match_options.order && r.sequence?'#'+r.sequence:'',r.kind,r.stat].filter(Boolean).join(' · ')))).join(''):'';
+      list.innerHTML=moves('我方',snap.my_inserts,false)+moves('对手',snap.opp_inserts,false)+ordered+heading('剩余卡牌',snap.my_deck_count,'从牌库顶抽一张')+cards.map(c=>row(c,'×'+c.remaining+' · '+Math.round(c.draw_prob_pct)+'%')).join('')+
         (missing>0?'<span>还有 '+missing+' 张未识别</span>':'')+
         heading('手牌',snap.my_hand.length,'从左到右')+snap.my_hand.map(c=>row(c,'')).join('')+
-        heading('已打出',snap.my_played_cards.reduce((n,c)=>n+c.total,0),'最近优先')+snap.my_played_cards.map(c=>row(c,'×'+c.total)).join('');
+        plays('我方已打出',snap.my_played_cards,ov.match_options.right_cost)+
+        plays('对手已打出',snap.opp_played_cards,ov.match_options.left_cost)+
+        (specified?heading('指定对手套牌',specified.rows.reduce((n,c)=>n+c.total,0),escapeHtml(specified.detail))+specified.rows.map(c=>row(c,'×'+c.total)).join(''):'')+
+        board('我方战场与效果',snap.table?.right)+board('对手战场与效果',snap.table?.left)+
+        moves('我方',snap.my_inserts,true)+moves('对手',snap.opp_inserts,true)+
+        grave('我方',snap.my_graveyard)+grave('对手',snap.opp_graveyard)+
+        mechanics('我方',snap.my_stats)+mechanics('对手',snap.opp_stats);
     }else{
       list.innerHTML=cards.map(c=>row(c,pending?'':'×'+c.remaining)).join('');
     }
@@ -1056,6 +1119,7 @@ function renderState(st) {
   }).join('');
 
   // 首次同步表单配置值（不覆盖用户正在编辑的输入框）
+  syncMatchOptions(ov.match_options||{});
   document.getElementById('ovEnabled').checked = ov.enabled;
   document.getElementById('ovBackground').checked = !!ov.show_in_background;
   document.getElementById('ovHover').checked = !!ov.hover_preview;
@@ -1071,6 +1135,7 @@ function renderState(st) {
     const ov = st.config.overlay;
     document.getElementById('ovScale').value = Math.round((ov.ui_scale || 1.0) * 100);
     document.getElementById('ovWidth').value = ov.left_width || 320;
+    document.getElementById('ovRightWidth').value = ov.right_width || 320;
     document.getElementById('ovOpacity').value = Math.round((ov.opacity || 0.92) * 100);
     onOverlaySlider();
     document.getElementById('ovAutoDock').checked = !!ov.auto_dock;
@@ -1167,8 +1232,29 @@ function addQuest() {
   });
 }
 
+function syncMatchOptions(opts) {
+  const options = document.getElementById('matchOptions');
+  const modes = document.getElementById('matchModes');
+  if(!options.childElementCount) {
+    const add = (container,key,label,save)=>{
+      const field = document.createElement('label');
+      const box = document.createElement('input');
+      box.type='checkbox'; box.value=key; box.onchange=()=>save(box.checked);
+      field.append(box,document.createTextNode(label));container.appendChild(field);
+    };
+    const save = match_options => doAction({action:'save_overlay',match_options});
+    Object.entries({timer:'回合与整局计时',mana:'双方法力水晶',board:'双方战场、技能与持续效果',mechanics:'符文与专属计数',graveyard:'双方墓地（默认折叠）',hide_grave_generated:'墓地隐藏衍生牌',order:'标记入场顺序',privacy:'隐藏双方玩家名',left_cost:'对手已打出按费用排列',right_cost:'我方已打出按费用排列',hide_generated:'已打出列表隐藏衍生牌',spent:'剩余牌表末尾淡化显示已用尽的牌',keep_trade_order:'交易后保留已知牌序（有洗牌记录时清空）'})
+      .forEach(([key,label])=>add(options,key,label,checked=>save({[key]:checked})));
+    Object.entries({GT_RANKED:'天梯',GT_CASUAL:'休闲',GT_ARENA:'竞技场',GT_UNDERGROUND_ARENA:'地下竞技场',GT_TAVERNBRAWL:'乱斗',GT_VS_FRIEND:'好友切磋',GT_VS_AI:'练习与冒险'})
+      .forEach(([key,label])=>add(modes,key,label,()=>save({disabled_modes:[...modes.querySelectorAll('input:not(:checked)')].map(b=>b.value)})));
+  }
+  options.querySelectorAll('input').forEach(b=>b.checked=!!opts[b.value]);
+  modes.querySelectorAll('input').forEach(b=>b.checked=!(opts.disabled_modes||[]).includes(b.value));
+}
+
 function onOverlaySlider() {
   document.getElementById('ovScaleVal').textContent = document.getElementById('ovScale').value + '%';
+  document.getElementById('ovRightWidthVal').textContent = document.getElementById('ovRightWidth').value;
   document.getElementById('ovWidthVal').textContent = document.getElementById('ovWidth').value;
   document.getElementById('ovOpacityVal').textContent = document.getElementById('ovOpacity').value + '%';
 }
@@ -1177,7 +1263,8 @@ function saveOverlay() {
   doAction({
     action: 'save_overlay',
     ui_scale: parseInt(document.getElementById('ovScale').value, 10) / 100.0,
-    side_width: parseInt(document.getElementById('ovWidth').value, 10),
+    right_width: parseInt(document.getElementById('ovRightWidth').value, 10),
+    left_width: parseInt(document.getElementById('ovWidth').value, 10),
     opacity: parseInt(document.getElementById('ovOpacity').value, 10) / 100.0,
     auto_dock: document.getElementById('ovAutoDock').checked,
     show_in_background: document.getElementById('ovBackground').checked,

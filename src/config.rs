@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 /// Windows 置顶悬浮窗外观与行为配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OverlayConfig {
+    #[serde(default)]
+    pub match_options: crate::match_info::Options,
     /// 是否启用悬浮窗
     pub enabled: bool,
     /// 仅允许游戏运行且未最小化时在后台显示。旧版 always_show 默认开启，不迁移。
@@ -109,6 +111,7 @@ impl AppConfig {
             log_config_path: String::new(),
             data_dir: data_dir.into(),
             overlay: OverlayConfig {
+                match_options: Default::default(),
                 enabled: true,
                 show_in_background: true,
                 hover_preview: true,

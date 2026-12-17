@@ -947,8 +947,32 @@ pub fn load_demo_scenario(scenario: &str, tracker: &mut GameTracker, db: &CardDb
             for l in lines {
                 parser.parse_line(l, tracker, db);
             }
-            tracker.log_status =
-                "演示模式：竞技场/传统实战记牌与奥秘记录".to_string();
+            for payload in [
+                "FULL_ENTITY - Creating ID=70 CardID=DAL_060",
+                "tag=CONTROLLER value=2",
+                "FULL_ENTITY - Creating ID=71 CardID=TTN_454",
+                "tag=CONTROLLER value=1",
+                "FULL_ENTITY - Creating ID=72 CardID=BOT_511t",
+                "tag=ZONE value=DECK",
+                "tag=CONTROLLER value=1",
+                "tag=CREATOR value=70",
+                "FULL_ENTITY - Creating ID=73 CardID=TTN_450t3",
+                "tag=ZONE value=DECK",
+                "tag=CONTROLLER value=2",
+                "tag=CREATOR value=71",
+                "FULL_ENTITY - Creating ID=74 CardID=TTN_450t",
+                "tag=ZONE value=DECK",
+                "tag=CONTROLLER value=2",
+                "tag=CREATOR value=71",
+                "TAG_CHANGE Entity=74 tag=ZONE value=HAND",
+                "BLOCK_START BlockType=TRIGGER Entity=74 TriggerKeyword=CASTS_WHEN_DRAWN",
+                "TAG_CHANGE Entity=74 tag=ZONE value=SETASIDE",
+                "BLOCK_END",
+                "TAG_CHANGE Entity=2 tag=2898 value=2",
+            ] {
+                parser.parse_line(&format!("GameState.DebugPrintPower() - {payload}"), tracker, db);
+            }
+            tracker.log_status = "演示模式：我方牌库有炸弹，对手已触发鲜血疫病，仍有冰霜疫病。".into();
         }
     }
 }

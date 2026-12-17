@@ -24,6 +24,7 @@ fn mk(
         card_class: card_class.to_string(),
         classes: Vec::new(),
         cost,
+        rune_cost: [0; 3],
         attack,
         health,
         durability: if card_type == "WEAPON" { health } else { 0 },
@@ -43,6 +44,16 @@ fn mk(
 /// 内置离线中文核心卡牌数据集（首次启动或无网络环境下也可完整运行所有模式）
 pub fn builtin_cards() -> Vec<Card> {
     vec![
+        // 常见洗入牌，未同步完整卡库时也能看清牌名。
+        mk("BOT_511t", 48752, "炸弹", "NEUTRAL", "SPELL", 5, 0, 0, "", "", &["CASTS_WHEN_DRAWN"], "抽到时施放。你受到5点伤害。", false, 0),
+        mk("TTN_450t", 101924, "鲜血疫病", "DEATHKNIGHT", "SPELL", 1, 0, 0, "", "", &["CASTS_WHEN_DRAWN"], "抽到时施放。受到2点伤害，为敌方英雄恢复2点生命值。", false, 0),
+        mk("TTN_450t2", 101927, "邪恶疫病", "DEATHKNIGHT", "SPELL", 1, 0, 0, "", "", &["CASTS_WHEN_DRAWN"], "抽到时施放。受到2点伤害，为对手召唤一个2/2的亡灵。", false, 0),
+        mk("TTN_450t3", 101928, "冰霜疫病", "DEATHKNIGHT", "SPELL", 1, 0, 0, "", "", &["CASTS_WHEN_DRAWN"], "抽到时施放。受到2点伤害，你的下一张牌费用增加1点，最高10点。", false, 0),
+        mk("WW_372t", 102028, "TNT炸药", "WARRIOR", "SPELL", 6, 0, 0, "", "", &["CASTS_WHEN_DRAWN"], "抽到时施放。随机炸毁手牌、牌库和战场上的各一张牌，TNT炸药除外。", false, 0),
+        mk("JAIL_443t", 129675, "疾疫", "DEATHKNIGHT", "SPELL", 1, 0, 0, "", "", &["CASTS_WHEN_DRAWN"], "抽到时施放。对你的英雄造成2点伤害。", false, 0),
+        mk("GDB_430", 110737, "小行星", "SHAMAN", "SPELL", 1, 0, 0, "", "", &["CASTS_WHEN_DRAWN"], "抽到时施放。随机对一个敌人造成伤害。", false, 0),
+        mk("VAC_321t", 106364, "爆发", "NEUTRAL", "SPELL", 1, 0, 0, "", "", &["CASTS_WHEN_DRAWN"], "抽到时施放。对所有敌人造成伤害。", false, 0),
+        mk("TTN_850e1", 102033, "海拉", "DEATHKNIGHT", "ENCHANTMENT", 0, 0, 0, "", "", &[], "疫病不会终结。", false, 0),
         // ==================== 英雄 ====================
         mk("HERO_01", 7, "加尔鲁什·地狱咆哮", "WARRIOR", "HERO", 0, 0, 30, "FREE", "", &[], "", true, 0),
         mk("HERO_02", 1066, "萨尔", "SHAMAN", "HERO", 0, 0, 30, "FREE", "", &[], "", true, 0),

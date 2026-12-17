@@ -8,9 +8,11 @@ fn counters(s: &GameSnapshot, left: bool) -> &Counters {
         &s.my_stats
     }
 }
-pub(super) fn height(s: &GameSnapshot, _left: bool) -> f32 {
+pub(super) fn height(s: &GameSnapshot, left: bool) -> f32 {
     if s.mode == GameMode::ArenaDraft {
         0.
+    } else if s.in_match() && s.table.options.mechanics && !counters(s, left).progress.lines.is_empty() {
+        73.
     } else {
         49.
     }
@@ -114,6 +116,66 @@ pub(super) fn ribbon(
     let purple = rgba(211, 156, 255, 1.);
     let rose = rgba(251, 145, 151, 1.);
     let mint = rgba(124, 224, 190, 1.);
+    if height(s, left) > 49. {
+        let top = y + 49.;
+        let p = &c.progress;
+        fill_round_rect(rt, 0., top, w, 23., 0., rgba(43, 35, 54, 1.));
+        if !p.rune_label.is_empty() {
+            draw_text(rt, &res.font_small, "符文", 10., top, 32., 23., muted());
+            let label = if p.rune_label.chars().count() > 4 {
+                "见详情"
+            } else {
+                p.rune_label.as_str()
+            };
+            for (i, key) in label.chars().enumerate() {
+                let x = 42. + i as f32 * 19.;
+                let accent = match key {
+                    '血' => rose,
+                    '冰' => blue,
+                    '邪' => mint,
+                    _ => muted(),
+                };
+                draw_text(
+                    rt,
+                    &res.font_center_bold,
+                    &key.to_string(),
+                    x,
+                    top,
+                    19.,
+                    23.,
+                    accent,
+                );
+            }
+            draw_text(
+                rt,
+                &res.font_right,
+                &format!("尸体 {} · 已用 {}", c.corpses, p.corpses_spent),
+                120.,
+                top,
+                w - 130.,
+                23.,
+                mint,
+            );
+        } else {
+            let lines = &p.lines;
+            draw_text(rt, &res.font_small, &lines[0], 10., top, w - 76., 23., cream());
+            let note = if lines.len() > 1 {
+                format!("+{} 项", lines.len() - 1)
+            } else {
+                "详情".into()
+            };
+            draw_text(rt, &res.font_right, &note, w - 70., top, 60., 23., purple);
+        }
+        t.hits.push(CardHit {
+            id: format!("counter:{side}:12"),
+            rect: D2D_RECT_F {
+                left: 0.,
+                right: w,
+                top,
+                bottom: top + 23.,
+            },
+        });
+    }
     let mut items = vec![
         (0, c.attack.to_string(), gold(), ""),
         (1, c.schools.len().to_string(), blue, ""),
@@ -121,6 +183,9 @@ pub(super) fn ribbon(
         (3, c.cards_turn.to_string(), mint, ""),
         (7, c.powers.to_string(), rose, ""),
     ];
+    if c.plagues_shuffled > 0 {
+        items.push((11, c.plagues_shuffled.to_string(), mint, "TTN_850"));
+    }
     if c.cult || c.eye > 0 || c.abilities != 0 {
         items.push((
             4,
@@ -242,6 +307,48 @@ pub fn counter_detail(
     let side = if left { "对手" } else { "我方" };
     let mut lines = vec![];
     let title = match slot {
+        12 => {
+            lines.clone_from(&c.progress.lines);
+            if !c.progress.rune_label.is_empty() {
+                lines.push(if s.mode == GameMode::ArenaMatch {
+                    "竞技场仅列已见符文要求".into()
+                } else if left && s.opponent.specified {
+                    "按指定套牌和已见原牌推断".into()
+                } else {
+                    "按原牌各色最高需求推断".into()
+                });
+            }
+            lines.push("打出、召唤与阵亡分别计数".into());
+            lines.push("仅统计观察到的公开事件".into());
+            "局内机制"
+        }
+        11 => {
+            let target = s.inserts(!left);
+            let count = |id: &str| {
+                target
+                    .active
+                    .iter()
+                    .filter(|r| r.card.card_id == id)
+                    .map(|r| r.card.total)
+                    .sum::<i32>()
+            };
+            lines.push(format!("累计洗入敌方牌库  {}", c.plagues_shuffled));
+            lines.push(format!(
+                "当前在库  {}    已触发  {}",
+                target.plagues, target.plagues_cast
+            ));
+            lines.push(format!(
+                "鲜血  {}    邪恶  {}    冰霜  {}",
+                count("TTN_450t"),
+                count("TTN_450t2"),
+                count("TTN_450t3")
+            ));
+            if target.endless {
+                lines.push("海拉生效，疫病不会终结".into());
+            }
+            lines.push("类型未公开时只计入总数。".into());
+            "疫病"
+        }
         0 => {
             let hero = if left { s.opp_hero_atk } else { s.my_hero_atk };
             lines.push(format!("随从场攻  {}      英雄攻击  {}", c.attack, hero));
@@ -298,6 +405,14 @@ pub fn counter_detail(
         }
         3 | 6 | 8 | 9 | 10 => {
             lines.push(format!("本回合抽牌  {}    出牌  {}", c.drew_turn, c.cards_turn));
+            lines.push(format!(
+                "已见抽牌  {}    累计治疗  {}",
+                c.progress.drawn, c.progress.healed
+            ));
+            lines.push(format!(
+                "累计过载  {}    消耗尸体  {}",
+                c.progress.overload_total, c.progress.corpses_spent
+            ));
             lines.push(format!("累计消耗法力  {}    过载  {}", c.spent, c.overload));
             lines.push(format!(
                 "英雄技能  {} 次    技能伤害  {}",
@@ -317,7 +432,11 @@ pub fn counter_detail(
                     c.broken,
                     c.fragments.count_ones()
                 ));
-                lines.push("基于本局公开记录".into());
+                lines.push(if c.plagues_shuffled > 0 {
+                    format!("累计洗入对方牌库的疫病  {}", c.plagues_shuffled)
+                } else {
+                    "基于本局公开记录".into()
+                });
             }
             match slot {
                 6 => "发掘阶级",

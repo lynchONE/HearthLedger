@@ -361,6 +361,29 @@ fn dispatch_action(rt: &Arc<SharedRuntime>, body: &Value) -> Value {
                 None => json!({ "ok": false, "error": "当前槽位没有候选卡，请先识卡或搜卡" }),
             }
         }
+        "set_opponent_deck" | "clear_opponent_deck" => {
+            let deck = if body["action"] == "clear_opponent_deck" {
+                None
+            } else {
+                match deckstring::parse_deck_input(body["deck_text"].as_str().unwrap_or(""), &rt.card_db) {
+                    Ok(deck) if deck.total_cards > 0 => Some(deck),
+                    Ok(_) => return json!({"ok":false,"error":"套牌中没有卡牌"}),
+                    Err(e) => return json!({"ok":false,"error":e}),
+                }
+            };
+            let msg = if deck.is_some() { "已指定本局对手套牌" } else { "已取消指定套牌" };
+            {
+                let mut tr = rt.tracker.lock().unwrap();
+                if !matches!(tr.mode, crate::gamestate::GameMode::Constructed | crate::gamestate::GameMode::ArenaMatch)
+                    || tr.game_finished_recorded || tr.is_demo || rt.preview.lock().unwrap().is_some()
+                {
+                    return json!({"ok":false,"error":"请在传统对战或竞技场实战中指定对手套牌"});
+                }
+                tr.opponent.specified = deck;
+            }
+            rt.recompute_snapshot_and_advice();
+            json!({"ok":true,"message":msg})
+        }
         "import_deck" => {
             let text = body["deck_text"].as_str().unwrap_or("");
             match deckstring::parse_deck_input(text, &rt.card_db) {
@@ -488,8 +511,28 @@ fn dispatch_action(rt: &Arc<SharedRuntime>, body: &Value) -> Value {
                     cfg.overlay.left_width = w;
                     cfg.overlay.right_width = w;
                 }
+                if let Some(v) = body["left_width"].as_i64() {
+                    cfg.overlay.left_width = v.clamp(260, 440) as i32;
+                }
+                if let Some(v) = body["right_width"].as_i64() {
+                    cfg.overlay.right_width = v.clamp(260, 440) as i32;
+                }
+                if let Some(update) = body["match_options"].as_object() {
+                    let mut value = json!(cfg.overlay.match_options);
+                    for (key, v) in update {
+                        if value.get(key).is_some() {
+                            value[key] = v.clone();
+                        }
+                    }
+                    let Ok(opts) = serde_json::from_value(value) else {
+                        return json!({"ok":false,"error":"对局显示选项格式错误"});
+                    };
+                    cfg.overlay.match_options = opts;
+                }
                 cfg.save()
             };
+            let keep = rt.config.read().unwrap().overlay.match_options.keep_trade_order;
+            rt.tracker.lock().unwrap().keep_trade_order = keep;
             rt.notify_ui(WM_APP_LAYOUT);
             rt.recompute_snapshot_and_advice();
             match res {
@@ -619,6 +662,59 @@ fn percent_decode(input: &str) -> String {
 #[cfg(test)]
 mod llm_connection_tests {
     use super::*;
+    #[test]
+    fn specified_deck_is_for_one_match_only() {
+        let rt = SharedRuntime::new(
+            crate::config::AppConfig::default_with_data_dir("target/test-fixtures"),
+            crate::carddb::CardDb::new(std::path::Path::new("target/test-fixtures")),
+        );
+        let code = deckstring::encode_deckstring(2, 637, &[(315,2),(395,1)]);
+        let set = json!({"action":"set_opponent_deck","deck_text":code});
+        assert_eq!(dispatch_action(&rt, &set)["ok"],false);
+        {
+            let mut tr = rt.tracker.lock().unwrap();
+            tr.reset_match();
+            let mut card = crate::gamestate::Entity {
+                id:30, controller:2, card_id:"CORE_CS2_029".into(), ..Default::default()
+            };
+            card.trace.original_owner = 2;
+            tr.opponent.play(&card);
+            tr.opponent.play(&card);
+            card.id = 31;
+            card.trace.copy = 30;
+            tr.opponent.play(&card);
+        }
+        assert_eq!(dispatch_action(&rt, &set)["ok"],true);
+        let s = rt.snapshot_with_advice().0;
+        assert!(s.opponent.specified);
+        assert_eq!(s.opponent.forecast.rows.iter().map(|c|c.total).sum::<i32>(),2);
+        assert!(rt.tracker.lock().unwrap().imported_deck_cards.is_empty());
+        dispatch_action(&rt, &json!({"action":"clear_opponent_deck"}));
+        assert!(!rt.snapshot_with_advice().0.opponent.specified);
+        dispatch_action(&rt, &set);
+        rt.tracker.lock().unwrap().reset_match();
+        rt.recompute_snapshot_and_advice();
+        assert!(!rt.snapshot_with_advice().0.opponent.specified);
+    }
+
+    #[test]
+    fn match_options_survive_partial_dashboard_updates() {
+        use crate::config::AppConfig;
+        let tmp = std::env::temp_dir().join(format!("hearthledger-options-{}-{}",std::process::id(),chrono::Utc::now().timestamp_micros()));
+        let rt = SharedRuntime::new(AppConfig::load_or_create(&tmp).unwrap(), crate::carddb::CardDb::new(&tmp));
+        for opts in [json!({"timer":false,"keep_trade_order":true}),json!({"privacy":true,"disabled_modes":["GT_RANKED"]})] {
+            let result = dispatch_action(&rt,&json!({"action":"save_overlay","match_options":opts,"left_width":280,"right_width":340}));
+            assert_eq!(result["ok"],true);
+        }
+        let ov = AppConfig::load_or_create(&tmp).unwrap().overlay;
+        assert_eq!((ov.left_width,ov.right_width),(280,340));
+        assert!(ov.match_options.privacy && !ov.match_options.timer && ov.match_options.board);
+        assert_eq!(ov.match_options.disabled_modes,["GT_RANKED"]);
+        assert!(rt.tracker.lock().unwrap().keep_trade_order);
+        std::fs::remove_file(AppConfig::config_path(&tmp)).unwrap();
+        let _ = std::fs::remove_dir(tmp);
+    }
+
     #[test]
     fn match_tracking_does_not_offer_turn_advice() {
         let rt = SharedRuntime::new(

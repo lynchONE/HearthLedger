@@ -31,6 +31,8 @@ impl GameMode {
 /// 单个对局实体的完整状态
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Entity {
+    #[serde(skip)]
+    pub entry: crate::match_info::Entry,
     pub id: i32,
     pub card_id: String,
     pub name: String,
@@ -74,6 +76,8 @@ pub struct Entity {
     pub created_by: i32,
     #[serde(skip)]
     pub trace: crate::opponent::Trace,
+    #[serde(skip)]
+    pub deck: crate::deck_events::Trace,
     pub drawn_turn: i32,
     pub text: String,
 }
@@ -308,6 +312,7 @@ impl ArenaDraftState {
 /// 渲染层使用的不可变实时局面快照
 #[derive(Debug, Clone, Serialize)]
 pub struct GameSnapshot {
+    pub table: crate::match_info::Table,
     pub mode: GameMode,
     pub mode_detail: String,
     pub turn: i32,
@@ -348,9 +353,12 @@ pub struct GameSnapshot {
     pub my_deck_name: String,
     pub my_deck_remaining: Vec<DeckCardView>,
     pub deck_order: Vec<crate::deck_order::Positioned>,
+    pub my_inserts: crate::deck_events::Report,
+    pub opp_inserts: crate::deck_events::Report,
     pub my_deck_count: i32,
     pub my_deck_curve: [u32; 8],
     pub my_graveyard: Vec<DeckCardView>,
+    pub opp_graveyard: Vec<DeckCardView>,
     pub my_played_cards: Vec<DeckCardView>,
 
     pub opp_played_cards: Vec<DeckCardView>,
@@ -426,6 +434,7 @@ impl GameSnapshot {
 impl Default for GameSnapshot {
     fn default() -> Self {
         Self {
+            table: Default::default(),
             mode: GameMode::Idle,
             mode_detail: "等待炉石对局或演示启动".to_string(),
             turn: 0,
@@ -462,9 +471,12 @@ impl Default for GameSnapshot {
             my_deck_name: String::new(),
             my_deck_remaining: Vec::new(),
             deck_order: Vec::new(),
+            my_inserts: Default::default(),
+            opp_inserts: Default::default(),
             my_deck_count: 0,
             my_deck_curve: [0; 8],
             my_graveyard: Vec::new(),
+            opp_graveyard: Vec::new(),
             my_played_cards: Vec::new(),
             opp_played_cards: Vec::new(),
             opponent: Default::default(),
@@ -488,6 +500,7 @@ impl Default for GameSnapshot {
 /// 玩家实体核心计数状态
 #[derive(Debug, Clone, Default)]
 pub struct PlayerMeta {
+    pub locked: i32,
     pub entity_id: i32,
     pub player_id: i32,
     pub name: String,
@@ -503,6 +516,8 @@ pub struct PlayerMeta {
 
 /// 实时对局状态机管理器（由 Power.log / Arena.log / LoadingScreen.log 驱动）
 pub struct GameTracker {
+    pub timing: crate::match_info::Timing,
+    pub secret_checks: crate::secrets::Checks,
     pub mode: GameMode,
     pub mode_detail: String,
     pub is_demo: bool,
@@ -515,7 +530,9 @@ pub struct GameTracker {
     pub counts: HashMap<i32, Counters>,
     pub opponent: crate::opponent::History,
     pub unseen_plays: HashMap<i32, i32>,
+    pub keep_trade_order: bool,
     pub deck_order: crate::deck_order::Order,
+    pub deck_events: crate::deck_events::History,
     // 按最后一次出牌倒序，与随从死亡、回手和控制权变化无关。
     played_cards: Vec<DeckCardView>,
     pub reading_match_deck: bool,
@@ -556,6 +573,8 @@ pub struct GameTracker {
 impl GameTracker {
     pub fn new(quests: Vec<QuestItem>) -> Self {
         Self {
+            timing: Default::default(),
+            secret_checks: Default::default(),
             mode: GameMode::Idle,
             mode_detail: "等待炉石对局或演示启动".to_string(),
             is_demo: false,
@@ -568,7 +587,9 @@ impl GameTracker {
             counts: HashMap::new(),
             opponent: Default::default(),
             unseen_plays: HashMap::new(),
+            keep_trade_order: false,
             deck_order: Default::default(),
+            deck_events: Default::default(),
             played_cards: Vec::new(),
             reading_match_deck: false,
             queued_deck: None,
@@ -594,6 +615,8 @@ impl GameTracker {
 
     /// 新建一局游戏时重置牌桌实体，保留已导入卡组、竞技场选牌与任务列表
     pub fn reset_match(&mut self) {
+        self.timing = Default::default();
+        self.secret_checks = Default::default();
         self.game_entity_id = 1;
         self.turn = 0;
         self.step.clear();
@@ -603,6 +626,7 @@ impl GameTracker {
         self.counts.clear();
         self.unseen_plays.clear();
         self.deck_order = Default::default();
+        self.deck_events = Default::default();
         self.opponent = Default::default();
         self.played_cards.clear();
         self.match_deck = self.queued_deck.take();
@@ -760,28 +784,15 @@ impl GameTracker {
         );
     }
 
-    /// 根据己方动作排除未触发的敌方奥秘（如施放法术未反制 -> 排除法术反制）
-    pub fn eliminate_secrets_by_event(&mut self, event: &str) {
-        let excluded: &[&str] = match event {
-            "PLAY_SPELL" => &["法术反制", "法术共鸣", "法反"],
-            "PLAY_MINION" => &["镜像实体", "爆炸符文", "异议", "变形药水", "狙击"],
-            "ATTACK_HERO" => &["爆炸陷阱", "寒冰护体"],
-            "MINION_ATTACK" => &["冰冻陷阱"],
-            "ATTACK_MINION" => &["毒蛇陷阱"],
-            _ => &[],
-        };
-        for secret in self.secret_candidates.values_mut() {
-            if secret.possible_names.is_empty() {
-                continue;
-            }
-            secret.possible_names.retain(|n| !excluded.contains(&n.as_str()));
-        }
-    }
-
     /// 当己方打出一张牌时，自动推进匹配的每日/每周任务进度
     pub fn record_local_card_played(&mut self, entity: &Entity) {
         let mut card = DeckCardView::from(entity);
-        if let Some(index) = self.played_cards.iter().position(|c| c.card_id == entity.card_id) {
+        card.created = entity.extra_copy() || entity.is_coin();
+        if let Some(index) = self
+            .played_cards
+            .iter()
+            .position(|c| c.card_id == entity.card_id && c.created == card.created)
+        {
             card.total += self.played_cards.remove(index).total;
             card.remaining = card.total;
         }
@@ -962,9 +973,7 @@ impl GameTracker {
             mode_detail: self.mode_detail.clone(),
             turn: self.turn,
             step: self.step.clone(),
-            is_mulligan: self.step == "BEGIN_MULLIGAN"
-                && !self.mulligan_submitted
-                && self.turn <= 1,
+            is_mulligan: self.step == "BEGIN_MULLIGAN" && !self.mulligan_submitted && self.turn <= 1,
             is_demo: self.is_demo,
             arena_draft: self.arena_draft.clone(),
             known_decks: self.known_decks.clone(),
@@ -987,7 +996,7 @@ impl GameTracker {
             }
             snap.is_my_turn = p.current_player;
             snap.my_max_mana = p.resources;
-            snap.my_mana = (p.resources + p.temp_resources - p.resources_used).max(0);
+            snap.my_mana = p.available();
             snap.bg_tier = p.tech_level.max(1);
             snap.bg_gold = snap.my_mana;
             snap.bg_triples = p.triples;
@@ -1004,7 +1013,7 @@ impl GameTracker {
                 snap.opp_name = p.name.clone();
             }
             snap.opp_max_mana = p.resources;
-            snap.opp_mana = (p.resources + p.temp_resources - p.resources_used).max(0);
+            snap.opp_mana = p.available();
             if let Some(hero) = self.entities.get(&p.hero_entity_id) {
                 snap.opp_class = hero.card_class.clone();
                 snap.opp_class_cn = class_cn(&hero.card_class).to_string();
@@ -1020,9 +1029,26 @@ impl GameTracker {
         let mut my_drawn_or_played: HashMap<String, i32> = HashMap::new();
         let mut my_known_in_deck: HashMap<String, i32> = HashMap::new();
         let mut generated_in_deck: HashMap<String, i32> = HashMap::new();
-        let mut my_graveyard_map: HashMap<String, i32> = HashMap::new();
+        let mut graves = BTreeMap::new();
 
         for e in self.entities.values() {
+            if snap.in_match()
+                && e.zone == "GRAVEYARD"
+                && matches!(e.controller, 1 | 2)
+                && !e.card_id.is_empty()
+                && matches!(
+                    e.card_type.as_str(),
+                    "MINION" | "SPELL" | "WEAPON" | "LOCATION" | "HERO"
+                )
+            {
+                *graves
+                    .entry((
+                        e.controller == my_id,
+                        e.card_id.as_str(),
+                        e.extra_copy() || e.is_coin(),
+                    ))
+                    .or_insert(0) += 1;
+            }
             if e.controller == my_id {
                 snap.my_stats.observe_stats(e);
             }
@@ -1044,36 +1070,43 @@ impl GameTracker {
                     },
                     "DECK" => {
                         my_deck_entities_total += 1;
-                        if !e.card_id.is_empty() {
-                            *my_known_in_deck.entry(e.card_id.clone()).or_insert(0) += 1;
-                            if e.created_by > 0 || e.trace.generated {
-                                *generated_in_deck.entry(e.card_id.clone()).or_default() += 1;
+                        if !e.deck_id().is_empty() {
+                            *my_known_in_deck.entry(e.deck_id().to_owned()).or_default() += 1;
+                            if e.extra_copy() || e.deck.transformed {
+                                *generated_in_deck.entry(e.deck_id().to_owned()).or_default() += 1;
                             }
-                        }
-                    }
-                    "GRAVEYARD" => {
-                        if !e.card_id.is_empty()
-                            && matches!(e.card_type.as_str(), "MINION" | "SPELL" | "WEAPON")
-                        {
-                            *my_graveyard_map.entry(e.card_id.clone()).or_insert(0) += 1;
                         }
                     }
                     _ => {}
                 }
-                if e.zone != "DECK"
-                    && e.created_by == 0
-                    && !e.trace.generated
-                    && !(e.zone == "SETASIDE" && e.trace.copy > 0)
-                    && !e.card_id.is_empty()
-                    && e.card_id != "GAME_005"
-                    && matches!(
-                        e.card_type.as_str(),
-                        "MINION" | "SPELL" | "WEAPON" | "HERO" | "LOCATION"
-                    )
+                if (e.zone != "DECK" || e.deck.transformed)
+                    && !e.extra_copy()
+                    && (!e.deck.original.is_empty()
+                        || matches!(
+                            e.card_type.as_str(),
+                            "MINION" | "SPELL" | "WEAPON" | "HERO" | "LOCATION"
+                        ))
                 {
-                    *my_drawn_or_played.entry(e.card_id.clone()).or_insert(0) += 1;
+                    let original = if e.trace.changed {
+                        &e.deck.original
+                    } else {
+                        &e.card_id
+                    };
+                    if !original.is_empty() && original != "GAME_005" {
+                        *my_drawn_or_played.entry(original.clone()).or_default() += 1;
+                    }
                 }
             } else if e.controller == opp_id {
+                if e.trace.original_owner == my_id && !e.trace.generated {
+                    let id = if e.trace.changed {
+                        &e.deck.original
+                    } else {
+                        &e.card_id
+                    };
+                    if !id.is_empty() {
+                        *my_drawn_or_played.entry(id.clone()).or_default() += 1;
+                    }
+                }
                 match e.zone.as_str() {
                     "HAND" => snap.opp_hand.push(crate::opponent::hand_card(e, self, db)),
                     "PLAY" => {
@@ -1150,10 +1183,14 @@ impl GameTracker {
                 }
             }
             // 日志片段可能只含抽入手牌的实体。只有已观察到整副牌时才能据空区域判定疲劳。
-            if snap.my_deck_count == 0
+            if snap.my_deck_count < total_remaining
                 && (self.is_demo
-                    || !self.local_hand_confirmed
-                    || self.entities.values().filter(|e| e.controller == my_id).count()
+                    || (snap.my_deck_count == 0 && !self.local_hand_confirmed)
+                    || self
+                        .entities
+                        .values()
+                        .filter(|e| e.trace.original_owner == my_id)
+                        .count()
                         < baseline.values().sum::<u32>() as usize)
             {
                 snap.my_deck_count = total_remaining;
@@ -1214,7 +1251,7 @@ impl GameTracker {
                     remaining: rem,
                     total: rem,
                     draw_prob_pct: (rem as f32 / denom) * 100.0,
-                    created: false,
+                    created: generated_in_deck.get(cid).copied().unwrap_or(0) == rem,
                 });
             }
         }
@@ -1226,6 +1263,7 @@ impl GameTracker {
                 .then_with(|| a.name.cmp(&b.name))
         });
         if matches!(self.mode, GameMode::Constructed | GameMode::ArenaMatch) {
+            snap.table.spent = deck_views.iter().filter(|c| c.remaining == 0).cloned().collect();
             deck_views.retain(|c| c.remaining > 0 && snap.my_deck_count > 0);
         }
         for c in &deck_views {
@@ -1233,29 +1271,29 @@ impl GameTracker {
         }
         snap.my_deck_remaining = deck_views;
         self.deck_order.populate(self, &mut snap);
+        self.deck_events.populate(self, &mut snap, db);
+        self.populate_table(&mut snap);
 
-        // 己方墓地列表
-        for (cid, cnt) in my_graveyard_map {
-            let card = db.get_by_id(&cid).unwrap_or_else(|| Card {
-                id: cid.clone(),
-                name: cid.clone(),
+        // 墓地按当前实体归属聚合，离开墓地后随下一次快照移除。
+        for ((ours, id, generated), n) in graves {
+            let rows = if ours {
+                &mut snap.my_graveyard
+            } else {
+                &mut snap.opp_graveyard
+            };
+            let card = db.get_by_id(id).unwrap_or_else(|| Card {
+                id: id.into(),
+                name: id.into(),
                 ..Default::default()
             });
-            snap.my_graveyard.push(DeckCardView {
-                card_id: cid,
-                name: card.name,
-                cost: card.cost,
-                rarity: card.rarity,
-                card_type: card.card_type,
-                remaining: cnt,
-                total: cnt,
-                draw_prob_pct: 0.0,
-                created: false,
-            });
+            rows.push(crate::opponent::row(card, n, generated));
         }
-        snap.my_graveyard.sort_by_key(|c| (c.cost, c.name.clone()));
+        for rows in [&mut snap.my_graveyard, &mut snap.opp_graveyard] {
+            rows.sort_by(|a, b| (a.cost, &a.name, a.created).cmp(&(b.cost, &b.name, b.created)));
+        }
 
         self.opponent.populate(&mut snap, opp_id, db);
+        self.populate_runes(&mut snap, db, baseline);
 
         // 活跃敌方奥秘（仅保留仍在 SECRET 区的实体）
         let active_secrets: Vec<ActiveSecret> = self
@@ -1264,10 +1302,18 @@ impl GameTracker {
             .filter(|s| {
                 self.entities
                     .get(&s.entity_id)
-                    .map(|e| e.zone == "SECRET")
+                    .map(|e| e.zone == "SECRET" && !e.entry.objective && e.controller == opp_id)
                     .unwrap_or(false)
             })
-            .cloned()
+            .map(|s| {
+                let mut visible = s.clone();
+                let e = &self.entities[&s.entity_id];
+                if let Some(c) = db.get_by_id(&e.card_id).filter(|c| c.has_mechanic("SECRET")) {
+                    visible.class_id = c.card_class;
+                    visible.possible_names = vec![c.name];
+                }
+                visible
+            })
             .collect();
         snap.opp_secrets = active_secrets;
         snap.opp_secrets.sort_by_key(|s| (s.played_turn, s.entity_id));

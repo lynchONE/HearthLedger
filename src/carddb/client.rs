@@ -200,6 +200,7 @@ fn parse(b: &[u8]) -> Option<Vec<Card>> {
             }
             292 => c.armor = v as i32,
             321 => c.collectible = v == 1,
+            2196..=2198 if v <= 3 => c.rune_cost[(tag - 2196) as usize] = v as u8,
             1440 => c.tech_level = v as i32,
             1635 => {
                 c.spell_school = match v {
@@ -267,7 +268,13 @@ mod tests {
     fn installed_cards() {
         let (p, _) = crate::ui::tracker::hearthstone_process().unwrap();
         let cards = read(&p).unwrap();
-        eprintln!("{} records", cards.len());
+        let count = cards.iter().filter(|c| c.rune_cost != [0; 3]).count();
+        eprintln!("{} records, {} rune costs", cards.len(), count);
+        assert_eq!(
+            cards.iter().find(|c| c.id == "TTN_850").unwrap().rune_cost,
+            [0, 0, 1]
+        );
+        assert!(count > 100);
         for id in [
             "WW_818",
             "CORE_EDR_004_2026",

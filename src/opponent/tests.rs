@@ -165,10 +165,78 @@ fn tutor_effect_is_scoped_to_its_block() {
 }
 
 #[test]
+fn chained_copies_stop_on_conflict_transform_or_shuffle() {
+    let db = CardDb::new(Path::new("target/test-fixtures"));
+    let mut tr = GameTracker::new(vec![]);
+    replay(
+        &mut tr,
+        &db,
+        &[
+            "CREATE_GAME",
+            "FULL_ENTITY - Creating ID=20 CardID=",
+            "tag=CONTROLLER value=2",
+            "tag=ZONE value=HAND",
+            "FULL_ENTITY - Creating ID=21 CardID=",
+            "tag=CONTROLLER value=2",
+            "tag=ZONE value=HAND",
+            "tag=COPIED_FROM_ENTITY_ID value=20",
+            "FULL_ENTITY - Creating ID=22 CardID=CS2_029",
+            "tag=CONTROLLER value=2",
+            "tag=ZONE value=GRAVEYARD",
+            "tag=COPIED_FROM_ENTITY_ID value=21",
+            "TAG_CHANGE Entity=20 tag=COPIED_FROM_ENTITY_ID value=22",
+        ],
+    );
+    let read = |tr: &GameTracker| hand_card(&tr.entities[&20], tr, &db).known_id;
+    assert_eq!(read(&tr), "CS2_029");
+    replay(
+        &mut tr,
+        &db,
+        &[
+            "FULL_ENTITY - Creating ID=23 CardID=CS2_033",
+            "tag=CONTROLLER value=2",
+            "tag=ZONE value=PLAY",
+            "tag=COPIED_FROM_ENTITY_ID value=21",
+        ],
+    );
+    assert!(read(&tr).is_empty());
+    replay(
+        &mut tr,
+        &db,
+        &[
+            "HIDE_ENTITY - Entity=23 tag=ZONE value=DECK",
+            "TAG_CHANGE Entity=20 tag=COPIED_FROM_ENTITY_ID value=0",
+        ],
+    );
+    assert_eq!(read(&tr), "CS2_029");
+    replay(
+        &mut tr,
+        &db,
+        &[
+            "SHOW_ENTITY - Updating Entity=21 CardID=CS2_029",
+            "CHANGE_ENTITY - Updating Entity=21 CardID=CS2_033",
+            "CHANGE_ENTITY - Updating Entity=21 CardID=",
+        ],
+    );
+    assert!(read(&tr).is_empty());
+    let clue = hand_card(&tr.entities[&21], &tr, &db).clue;
+    assert!(clue.changes.contains("火球术 → 水元素 → 未知"));
+}
+
+#[test]
 fn attack_type_does_not_remove_unrelated_secrets() {
     let db = CardDb::new(Path::new("target/test-fixtures"));
     let mut tr = GameTracker::new(vec![]);
-    tr.on_opponent_secret_played(10, "HUNTER", &db);
+    replay(
+        &mut tr,
+        &db,
+        &[
+            "FULL_ENTITY - Creating ID=10 CardID=",
+            "tag=CONTROLLER value=2",
+            "tag=CLASS value=HUNTER",
+            "tag=ZONE value=SECRET",
+        ],
+    );
     tr.secret_candidates.get_mut(&10).unwrap().possible_names =
         ["爆炸陷阱", "冰冻陷阱", "毒蛇陷阱"].map(String::from).to_vec();
     replay(
@@ -182,6 +250,7 @@ fn attack_type_does_not_remove_unrelated_secrets() {
             "tag=CONTROLLER value=2",
             "tag=CARDTYPE value=MINION",
             "BLOCK_START BlockType=ATTACK Entity=30 Target=[id=40 zone=PLAY player=2]",
+            "BLOCK_END",
         ],
     );
     assert_eq!(tr.secret_candidates[&10].possible_names, ["爆炸陷阱", "冰冻陷阱"]);

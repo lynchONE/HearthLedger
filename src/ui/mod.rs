@@ -64,6 +64,9 @@ fn visible_panels(
         return [false; 3];
     }
     let draft = snap.mode == GameMode::ArenaDraft;
+    if !snap.is_demo && snap.in_match() && cfg.match_options.disabled_modes.contains(&snap.table.game_type) {
+        return [false; 3];
+    }
     [
         cfg.show_left && !draft,
         cfg.show_right,
@@ -136,7 +139,8 @@ pub struct SharedRuntime {
 
 impl SharedRuntime {
     pub fn new(cfg: AppConfig, card_db: CardDb) -> Arc<Self> {
-        let tracker = GameTracker::new(cfg.quests.clone());
+        let mut tracker = GameTracker::new(cfg.quests.clone());
+        tracker.keep_trade_order = cfg.overlay.match_options.keep_trade_order;
         let snap = tracker.snapshot(&card_db);
         let advice = ai::card_hints(&snap, &Default::default());
 
@@ -218,7 +222,7 @@ impl SharedRuntime {
                 );
             }
         }
-        if self.config.read().unwrap().overlay.opponent_forecast {
+        if !snap.opponent.specified && self.config.read().unwrap().overlay.opponent_forecast {
             if let Some(key) = crate::opponent::forecast::Pool::for_game(&snap) {
                 if let Some((_, model)) = self
                     .forecast
@@ -235,6 +239,7 @@ impl SharedRuntime {
             }
         }
         let adv = ai::card_hints(&snap, &self.pick_stats.read().unwrap());
+        snap.apply_options(&self.config.read().unwrap().overlay.match_options);
 
         {
             let mut current = self.snapshot.write().unwrap();
@@ -662,6 +667,7 @@ struct UiController {
     badges_overlay: Box<OverlayWindow>,
     card_preview: Box<OverlayWindow>,
     hover_target: Option<(String, tracker::WindowRect, std::time::Instant)>,
+    last_clock: std::time::Instant,
     dashboard: DashboardManager,
 }
 
@@ -898,6 +904,41 @@ impl UiController {
             }
             let mut view = db.card_preview(card, &snap.my_class, snap.mode == GameMode::ArenaMatch);
             view.impact = db.impact(&snap, eid).map(Rc::new);
+            view
+        } else if let Some(key) = id.strip_prefix("board:") {
+            let left = key.starts_with("true:");
+            let Some(r) = snap.field(left).iter().find(|r| r.hover_id(left) == id) else { return };
+            let class = if left { &snap.opp_class } else { &snap.my_class };
+            let mut view = if r.kind == "附加" {
+                crate::carddb::preview::CardPreview::default()
+            } else { db.get_by_id(&r.card.card_id)
+                .map(|c| db.card_preview(c, class, snap.mode == GameMode::ArenaMatch))
+                .unwrap_or_default() };
+            view.heading = format!("{} · {}", if left { "对手" } else { "我方" }, r.kind);
+            let mut details = Vec::new();
+            if r.turn > 0 { details.push(format!("第 {} 回合入场", r.turn)); }
+            if r.sequence > 0 { details.push(format!("在场顺序 {}", r.sequence)); }
+            if r.position > 0 { details.push(format!("位置 {}", r.position)); }
+            if !r.status.is_empty() { details.push(r.status.clone()); }
+            view.effects.insert(0, (format!("{}  {}", r.card.name, r.stat), details.join(" · ")));
+            view
+        } else if let Some(key) = id.strip_prefix("insert:") {
+            let left = key.starts_with("true:");
+            let active = key.split(':').nth(1) == Some("true");
+            let report = snap.inserts(left);
+            let items = if active { &report.active } else { &report.history };
+            let Some(item) = items.iter().find(|r| r.hover_id(left, active) == id) else { return };
+            let class = if left { &snap.opp_class } else { &snap.my_class };
+            let mut view = db.get_by_id(&item.card.card_id)
+                .map(|card| db.card_preview(card, class, snap.mode == GameMode::ArenaMatch))
+                .unwrap_or_default();
+            view.heading = if active { "牌库记录" } else { "其他去向" }.into();
+            let mut title = item.card.name.clone();
+            if item.turn > 0 {
+                let when = if item.card.total > 1 { "最近" } else { "" };
+                title.push_str(&format!(" · {when}第 {} 回合", item.turn));
+            }
+            view.effects.insert(0, (title, item.detail(active)));
             view
         } else if let Some(key) = id.strip_prefix("order:") {
             let Some((eid, cid)) = key.split_once(':') else {
@@ -1239,6 +1280,7 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
         badges_overlay,
         card_preview,
         hover_target: None,
+        last_clock: std::time::Instant::now(),
         dashboard,
     });
 
@@ -1530,6 +1572,15 @@ unsafe extern "system" fn host_wnd_proc(
             LRESULT(0)
         }
         WM_APP_HOVER => {
+            if ctrl.last_clock.elapsed() >= Duration::from_secs(1) {
+                ctrl.last_clock = std::time::Instant::now();
+                let ds = ctrl.overlay_data.borrow();
+                if ds.snapshot.in_match() && !ds.snapshot.is_demo && ds.snapshot.table.options.timer {
+                    drop(ds);
+                    ctrl.left_overlay.request_repaint();
+                    ctrl.right_overlay.request_repaint();
+                }
+            }
             ctrl.update_hover();
             ctrl.follow_game();
             LRESULT(0)
@@ -1838,6 +1889,10 @@ mod tests {
             [false, true, true]
         );
         snap.mode = GameMode::ArenaMatch;
+        snap.table.game_type = "GT_ARENA".into();
+        ov.match_options.disabled_modes = vec!["GT_ARENA".into()];
+        assert_eq!(visible_panels(&ov, Some(hs), &snap, false), [false; 3]);
+        ov.match_options.disabled_modes.clear();
         assert_eq!(
             visible_panels(&ov, Some(hs), &snap, false),
             [true, true, false]

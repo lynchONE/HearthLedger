@@ -9,10 +9,10 @@ fn prediction_fold_is_independent_and_badges_fit() {
     snap.opponent.forecast.title = "可能携带".into();
     snap.opponent.forecast.rows = vec![DeckCardView::from(&crate::gamestate::Entity::default()); 30];
     let mut panel = Panel::default();
-    let (visible, _) = panel.layout(&snap, true, 500.);
+    let (visible, _, _, _) = panel.layout(&snap, true, 500.);
     assert_eq!(visible[0], 6);
     panel.folded[3] = true;
-    assert_eq!(panel.rows(&snap, true), [0, 0, 1]);
+    assert_eq!(panel.rows(&snap, true), [0, 0, 1, 0, 0, 0, 0]);
     assert!(!panel.folded[0]);
     for n in 1..=12 {
         let mut end = 0.;
@@ -33,10 +33,37 @@ fn long_lists_keep_all_sections_and_reach_last_row() {
     s.my_deck_remaining = vec![s.my_deck_remaining[0].clone(); 30];
     s.my_played_cards = s.my_deck_remaining.clone();
     let mut panel = Panel::default();
-    let (visible, step) = panel.layout(&s, false, 490.);
-    assert!(visible.iter().all(|&v| v > 0));
+    let (visible, step, _, _) = panel.layout(&s, false, 490.);
+    assert!(visible[..4].iter().all(|&v| v > 0));
+    assert_eq!(s.my_inserts.bombs, 1);
+    assert_eq!(s.opp_inserts.plagues, 1);
+    assert_eq!(s.opp_inserts.history[0].card.name, "鲜血疫病");
     assert!(step >= MIN_STEP);
     assert!(step * (visible.iter().sum::<usize>() as f32) + panel.fixed(&s, false) <= 490.1);
+    s.opp_secrets = vec![
+        crate::gamestate::ActiveSecret {
+            entity_id: 10,
+            class_id: "MAGE".into(),
+            played_turn: 1,
+            possible_names: vec![]
+        };
+        5
+    ];
+    s.opponent.forecast.title = "指定套牌".into();
+    s.opponent.forecast.rows = s.my_played_cards.clone();
+    let (_, pitch, n, _) = panel.layout(&s, true, 530.);
+    assert!(pitch >= MIN_STEP && (1..5).contains(&n));
+    s.deck_order = vec![
+        crate::deck_order::Positioned {
+            entity: 1,
+            label: "库顶".into(),
+            source: String::new(),
+            card: s.my_deck_remaining[0].clone()
+        };
+        5
+    ];
+    let (_, pitch, n, _) = panel.layout(&s, false, 460.);
+    assert!(pitch >= MIN_STEP && (1..5).contains(&n));
     let limit = 30 - visible[2];
     panel.regions.push(Region {
         slot: 2,
@@ -74,6 +101,7 @@ fn tracker_images() {
     let mut tr = GameTracker::new(vec![]);
     crate::logwatch::load_demo_scenario("constructed", &mut tr, &db);
     let mut s = tr.snapshot(&db);
+    s.table.options.spent = true;
     s.my_class = "MAGE".into();
     s.my_class_cn = "法师".into();
     s.opp_class = "HUNTER".into();
@@ -205,6 +233,7 @@ fn tracker_images() {
         .iter()
         .all(|c| s.opp_secrets[0].possible_names.contains(&c.name)));
     let mut warrior = s.clone();
+    warrior.my_inserts = Default::default();
     warrior.my_class = "WARRIOR".into();
     warrior.my_class_cn = "战士".into();
     warrior.my_deck_name = "战士 · 竞技场".into();
@@ -268,7 +297,24 @@ fn tracker_images() {
     for c in &mut ordered.my_deck_remaining {
         c.draw_prob_pct = if c.card_id == "BE_999" { 100. } else { 0. };
     }
+    let mut dk = s.clone();
+    dk.my_class = "DEATHKNIGHT".into();
+    dk.my_class_cn = "死亡骑士".into();
+    dk.my_deck_name = "疫病死亡骑士".into();
+    dk.my_stats.progress.rune_label = "冰邪邪".into();
+    dk.my_stats.progress.corpses_spent = 6;
+    dk.my_stats.corpses = 4;
+    dk.my_stats.progress.summarize();
+    let mut aura = dk.table.right[0].clone();
+    aura.entity = 800;
+    aura.card = crate::opponent::row(db.get_by_id("TTN_850e1").unwrap(), 1, true);
+    aura.sequence = 0;
+    aura.kind = "附加";
+    aura.stat = "本局".into();
+    dk.table.right.insert(0, aura);
+    dk.my_graveyard = dk.my_played_cards.clone();
     for (name, snap, left) in [
+        ("graveyard", &dk, false),
         ("deck-order", &ordered, false),
         ("heroes", &heroes, false),
         ("hero-badges", &heroes, false),
@@ -288,6 +334,9 @@ fn tracker_images() {
         ("secrets", &s, false),
     ] {
         let mut panel = Panel::default();
+        if name == "graveyard" {
+            panel.folded[7] = false;
+        }
         if name == "linked-rows" {
             panel.impact = linked.impact.clone();
         }
@@ -345,7 +394,9 @@ fn tracker_images() {
                 unsafe {
                     rt.EndDraw(None, None).unwrap();
                 }
-                assert_eq!(hits.len(), 7);
+                assert_eq!(hits.len(), 9);
+                assert!(hits.iter().any(|hit| hit.id == "counter:right:12"));
+                assert!(hits.iter().any(|hit| hit.id == "counter:right:11"));
             } else if name == "hero-badges" {
                 render_badges(&rt, &res, &mut tiles, snap, &AiAdvice::default(), w, h).unwrap();
                 assert!(hits.is_empty());
@@ -399,10 +450,24 @@ fn tracker_images() {
             assert!(!hits.is_empty());
             let top = panel.regions[0].top;
             assert!(panel.interact(top + 5., 0));
-            let slot = if name == "deck-order" { 3 } else { 0 };
+            let slot = if name == "deck-order" {
+                3
+            } else if !left && !snap.my_inserts.active.is_empty() {
+                4
+            } else {
+                0
+            };
             assert!(panel.folded[slot]);
             assert!(panel.interact(top + 5., 0));
             assert!(!panel.folded[slot]);
+            if name == "graveyard" {
+                assert!(hits
+                    .iter()
+                    .any(|hit| hit.id.starts_with("board:false:800:TTN_850e1")));
+                let top = panel.regions.iter().find(|r| r.slot == 7).unwrap().top;
+                assert!(panel.interact(top + 5., 0));
+                assert!(panel.folded[7] && !panel.folded[2]);
+            }
             if name == "deck-order" {
                 assert_eq!(hits.iter().filter(|h| h.id.starts_with("order:")).count(), 3);
             }
@@ -411,11 +476,22 @@ fn tracker_images() {
             assert!(hits.iter().any(|h| h.id == "hand:2:TTN_468"));
         }
         if name == "compact" {
-            assert!(panel.interact(panel.regions[0].top + BAR + 1., -120));
+            let deck = panel.regions.iter().find(|r| r.slot == 0).unwrap();
+            assert!(panel.interact(deck.top + BAR + 1., -120));
             assert!(panel.start[0] > 0);
         }
         if left {
             assert!(hits.iter().any(|h| h.id == "secret:100:4"));
+            assert!(hits
+                .iter()
+                .any(|h| h.id.starts_with("insert:true:true:TTN_450t3:")));
+            assert!(hits
+                .iter()
+                .any(|h| h.id.starts_with("insert:true:false:TTN_450t:")));
+        } else if name == "right" {
+            assert!(hits
+                .iter()
+                .any(|h| h.id.starts_with("insert:false:true:BOT_511t:")));
         }
         assert!(hits.iter().all(|r| r.rect.bottom <= h));
         let mut pixels = vec![0; (pw * ph * 4) as usize];

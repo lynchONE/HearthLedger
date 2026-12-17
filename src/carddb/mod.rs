@@ -30,6 +30,9 @@ pub struct Card {
     pub classes: Vec<String>,
     #[serde(default)]
     pub cost: i32,
+    /// 鲜血、冰霜、邪恶的最低需求。
+    #[serde(default)]
+    pub rune_cost: [u8;3],
     #[serde(default)]
     pub attack: i32,
     #[serde(default)]
@@ -247,6 +250,12 @@ impl CardDb {
             updated_at: guard.updated_at.clone(),
             cache_path: self.cache_path.to_string_lossy().to_string(),
         }
+    }
+
+    pub fn rune_cost(&self, id: &str) -> [u8;3] {
+        let db = self.inner.read().unwrap();
+        db.by_id.get(id).or_else(||id.strip_prefix("CORE_").and_then(|base|db.by_id.get(base)))
+            .map_or([0;3], |c|c.rune_cost)
     }
 
     pub fn get_by_id(&self, id: &str) -> Option<Card> {

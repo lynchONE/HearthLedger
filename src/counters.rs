@@ -3,9 +3,13 @@ use crate::carddb::{race_cn, CardDb};
 use crate::gamestate::Entity;
 use serde::Serialize;
 use std::collections::BTreeMap;
+mod progress;
+#[cfg(test)]
+mod tests_progress;
 
 #[derive(Default, Debug, Clone, Serialize)]
 pub struct Counters {
+    pub progress: progress::Progress,
     pub attack: i32,
     pub spells: i32,
     pub schools: BTreeMap<String, i32>,
@@ -27,6 +31,7 @@ pub struct Counters {
     pub spent: i32,
     pub cards_turn: i32,
     pub drew_turn: i32,
+    pub plagues_shuffled: i32,
     pub died_turn: i32,
     pub killed_turn: i32,
     pub overload: i32,
@@ -48,6 +53,7 @@ fn base(id: &str) -> &str {
 
 impl Counters {
     pub fn tag(&mut self, tag: &str, val: i32) {
+        self.progress.tag(tag, val);
         match tag {
             "NUM_SPELLS_PLAYED_THIS_GAME" => self.spells = val.max(self.observed_spells),
             "NUM_FRIENDLY_MINIONS_THAT_DIED_THIS_GAME" => self.dead = val,
@@ -60,6 +66,7 @@ impl Counters {
             "NUM_RESOURCES_SPENT_THIS_GAME" => self.spent = val,
             "NUM_CARDS_PLAYED_THIS_TURN" => self.cards_turn = val,
             "NUM_CARDS_DRAWN_THIS_TURN" => self.drew_turn = val,
+            "2898" | "NUM_PLAGUES_SHUFFLED_INTO_OPPONENT_DECK" => self.plagues_shuffled = val,
             "NUM_FRIENDLY_MINIONS_THAT_DIED_THIS_TURN" => self.died_turn = val,
             "NUM_MINIONS_KILLED_THIS_TURN" => self.killed_turn = val,
             "OVERLOAD_OWED" => self.overload = val,
@@ -97,7 +104,8 @@ impl Counters {
         if kind == "HERO_POWER" {
             return;
         }
-        if e.created_by > 0 && !e.is_coin() {
+        self.progress.played(e, data.as_ref(), kind);
+        if e.extra_copy() && !e.is_coin() {
             self.generated += 1;
         }
         match kind {

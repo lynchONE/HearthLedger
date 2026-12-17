@@ -214,7 +214,7 @@ impl Resolver<'_> {
                         self.impact.missing = self.s.unidentified_deck_count();
                         &self.s.my_deck_remaining
                     } else {
-                        &self.s.my_played_cards
+                        self.s.table.all_plays.as_ref().unwrap_or(&self.s.my_played_cards)
                     };
                     for v in cards {
                         let n = if zone == Zone::Deck { v.remaining } else { v.total };

@@ -93,7 +93,7 @@ pub struct Deck {
     cards: Vec<String>,
 }
 
-fn base(id: &str) -> &str {
+pub(super) fn base(id: &str) -> &str {
     id.strip_prefix("CORE_").unwrap_or(id)
 }
 fn parse_decks(data: &[u8], fmt: &str, hero: &str) -> Option<Vec<Deck>> {

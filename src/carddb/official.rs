@@ -155,9 +155,47 @@ impl CardDb {
         Ok(())
     }
     pub fn load_installed_if_empty(&self, dir: &Path) {
-        if self.images.read().unwrap().is_empty() {
-            if let Ok(cards) = client::read(dir) {
-                self.replace_cards(cards, "炉石传说客户端 · 本机卡牌数据");
+        let empty = self.images.read().unwrap().is_empty();
+        if !empty
+            && self
+                .inner
+                .read()
+                .unwrap()
+                .all
+                .iter()
+                .any(|card| card.rune_cost != [0; 3])
+        {
+            return;
+        }
+        let Ok(cards) = client::read(dir) else { return };
+        if empty {
+            self.replace_cards(cards, "炉石传说客户端 · 本机卡牌数据");
+        } else {
+            // 旧目录没有符文数据。仅补充本机卡表中的需求，保留原有卡图和多种族信息。
+            let costs: HashMap<_, _> = cards
+                .into_iter()
+                .filter(|c| c.rune_cost != [0; 3])
+                .map(|c| (c.id, c.rune_cost))
+                .collect();
+            let mut db = self.inner.write().unwrap();
+            let super::InnerDb {
+                by_id,
+                by_id_upper,
+                by_dbf,
+                collectible,
+                all,
+                ..
+            } = &mut *db;
+            for card in by_id
+                .values_mut()
+                .chain(by_id_upper.values_mut())
+                .chain(by_dbf.values_mut())
+                .chain(collectible.iter_mut())
+                .chain(all.iter_mut())
+            {
+                if let Some(cost) = costs.get(&card.id) {
+                    card.rune_cost = *cost;
+                }
             }
         }
     }

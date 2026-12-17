@@ -90,8 +90,15 @@ impl Order {
 
     // 新生成的牌可能先收到 ZONE，稍后才有 CONTROLLER、CardID 和 CREATOR。
     pub fn placed(&mut self, id: i32, source: &Entity, entering: bool, local: i32) {
+        if let Some(top) = Self::placement(source, entering, local) {
+            self.put(id, source.id, top);
+        }
+    }
+
+    // 用目标牌库所属玩家判断效果方向，同一条规则可用于双方。
+    pub fn placement(source: &Entity, entering: bool, owner: i32) -> Option<bool> {
         let cid = base(&source.card_id);
-        let ours = source.controller == local;
+        let ours = source.controller == owner;
         let top = match cid {
             "WORK_031" | "WORK_014" | "BE_150" | "EDR_100t8" if ours && entering => true,
             "ETC_111" | "EDR_517B" | "EDR_517" if !ours && entering => true,
@@ -104,9 +111,9 @@ impl Order {
                 false
             }
             "TSC_933" if !ours && entering => false,
-            _ => return,
+            _ => return None,
         };
-        self.put(id, source.id, top);
+        Some(top)
     }
 
     pub fn reorder(&mut self, source: &Entity, local: i32) {

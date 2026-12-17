@@ -18,6 +18,7 @@ pub struct Trace {
     pub generated: bool,
     pub forged: bool,
     pub changed: bool,
+    pub prior_faces: Vec<String>,
     pub original_owner: i32,
     pub from_deck: bool,
     pub adjustments: [Option<i32>; 3],
@@ -121,6 +122,38 @@ fn source_rule(text: &str, drawn: bool) -> String {
     String::new()
 }
 
+// 只沿公开复制关系传播。洗回、变形和锻造会切断原身份，冲突时放弃推断。
+fn copied_identity(start: i32, tr: &GameTracker) -> Option<String> {
+    let mut pending = vec![start];
+    let mut seen = HashSet::new();
+    let mut known = None;
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(e) = tr.entities.get(&id) else { continue };
+        if e.trace.changed || e.trace.forged || e.deck.hidden || e.zone == "DECK" {
+            continue;
+        }
+        if !e.card_id.is_empty() {
+            if known.is_some_and(|other| other != e.card_id.as_str()) {
+                return None;
+            }
+            known = Some(e.card_id.as_str());
+        }
+        if e.trace.copy > 0 {
+            pending.push(e.trace.copy);
+        }
+        pending.extend(
+            tr.entities
+                .values()
+                .filter(|other| other.trace.copy == id)
+                .map(|other| other.id),
+        );
+    }
+    known.map(str::to_owned)
+}
+
 pub fn hand_card(e: &Entity, tr: &GameTracker, db: &CardDb) -> OpponentHandCard {
     let t = &e.trace;
     let generated = e.created_by > 0 || t.copy > 0 || t.generated;
@@ -148,7 +181,16 @@ pub fn hand_card(e: &Entity, tr: &GameTracker, db: &CardDb) -> OpponentHandCard 
     if t.returned {
         changes.push("公开回手".to_owned());
     }
-    if t.changed && !t.forged {
+    if !t.prior_faces.is_empty() {
+        let last = if e.card_id.is_empty() {
+            "未知"
+        } else if e.name.is_empty() {
+            &e.card_id
+        } else {
+            &e.name
+        };
+        changes.push(format!("变形 {} → {last}", t.prior_faces.join(" → ")));
+    } else if t.changed && !t.forged {
         changes.push("已变形".into());
     }
     if t.forged {
@@ -156,33 +198,11 @@ pub fn hand_card(e: &Entity, tr: &GameTracker, db: &CardDb) -> OpponentHandCard 
     }
     if t.copy > 0 && !t.changed && !t.forged {
         changes.push("复制".into());
-        if known.is_empty() {
-            if let Some(original) = tr
-                .entities
-                .get(&t.copy)
-                .filter(|o| !o.trace.changed && !o.trace.forged && o.zone != "DECK" && !o.card_id.is_empty())
-            {
-                known = original.card_id.clone();
-            }
-        }
     }
-    // 副本先公开时也能回填原牌，发生变形或身份冲突时保留未知。
     if known.is_empty() && !t.changed && !t.forged {
-        let mut copies = tr
-            .opponent
-            .plays
-            .iter()
-            .filter(|p| !p.id.is_empty() && p.entity != e.id)
-            .filter(|p| {
-                tr.entities
-                    .get(&p.entity)
-                    .is_some_and(|copy| copy.trace.copy == e.id && !copy.trace.changed && !copy.trace.forged)
-            });
-        if let Some(first) = copies.next() {
-            if copies.all(|p| p.id == first.id) {
-                known = first.id.clone();
-                changes.push("副本已公开".into());
-            }
+        if let Some(id) = copied_identity(e.id, tr) {
+            known = id;
+            changes.push("复制链已公开".into());
         }
     }
     if let Some(s) = source {
@@ -263,6 +283,7 @@ pub fn hand_card(e: &Entity, tr: &GameTracker, db: &CardDb) -> OpponentHandCard 
 
 #[derive(Default)]
 pub struct History {
+    pub specified: Option<crate::parser::deckstring::DecodedDeck>,
     plays: Vec<Play>,
     pub format: String,
     pub underground: bool,
@@ -278,6 +299,7 @@ struct Play {
 }
 #[derive(Default, Debug, Clone, Serialize)]
 pub struct Report {
+    pub specified: bool,
     pub originals: Vec<String>,
     pub format: String,
     pub underground: bool,
@@ -352,6 +374,37 @@ impl History {
                 });
                 s.opp_played_cards.push(row(c, 1, p.generated));
             }
+        }
+        if let Some(deck) = &self.specified {
+            s.opponent.specified = true;
+            let mut rows: Vec<DeckCardView> = deck
+                .cards
+                .iter()
+                .map(|entry| row(entry.card.clone(), entry.count as i32, false))
+                .collect();
+            let mut matched = 0;
+            for id in &s.opponent.originals {
+                if let Some(card) = rows
+                    .iter_mut()
+                    .find(|c| c.total > 0 && forecast::base(&c.card_id) == forecast::base(id))
+                {
+                    card.total -= 1;
+                    card.remaining -= 1;
+                    matched += 1;
+                }
+            }
+            rows.retain(|c| c.total > 0);
+            rows.sort_by(|a, b| (a.cost, &a.name).cmp(&(b.cost, &b.name)));
+            let conflict = s.opponent.originals.len() - matched;
+            s.opponent.forecast = forecast::Prediction {
+                title: "指定套牌".into(),
+                detail: if conflict > 0 {
+                    format!("有 {conflict} 张不匹配 · 含手牌")
+                } else {
+                    format!("已扣 {matched} 张原牌 · 含手牌")
+                },
+                rows,
+            };
         }
     }
 }

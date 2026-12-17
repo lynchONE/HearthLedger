@@ -5,12 +5,15 @@ mod ai;
 mod carddb;
 mod config;
 mod counters;
+mod deck_events;
 mod deck_order;
 mod gamestate;
 mod logwatch;
+mod match_info;
 mod ocr;
 mod opponent;
 mod parser;
+mod secrets;
 mod ui;
 
 use std::env;

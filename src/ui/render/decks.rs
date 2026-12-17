@@ -1,6 +1,7 @@
 //! 两侧共用版式。标题与牌行共用同一套逻辑坐标，折叠、滚动后同步更新悬停区域。
 use super::*;
 mod stats;
+mod table;
 pub use stats::counter_detail;
 const HEAD: f32 = 44.;
 const BAR: f32 = 28.;
@@ -9,13 +10,25 @@ const MIN_STEP: f32 = 20.;
 const PAD: f32 = 5.;
 const ORDER_STEP: f32 = 25.;
 
-#[derive(Default)]
 pub struct Panel {
     pub impact: Option<std::rc::Rc<crate::carddb::impact::Impact>>,
-    folded: [bool; 4],
-    start: [usize; 4],
+    folded: [bool; 8],
+    start: [usize; 8],
     regions: Vec<Region>,
     context: Option<(GameMode, bool)>,
+}
+impl Default for Panel {
+    fn default() -> Self {
+        let mut folded = [false; 8];
+        folded[7] = true;
+        Self {
+            impact: None,
+            folded,
+            start: [0; 8],
+            regions: vec![],
+            context: None,
+        }
+    }
 }
 struct Region {
     slot: usize,
@@ -65,29 +78,47 @@ impl Panel {
         }
         true
     }
-    fn rows(&self, s: &GameSnapshot, left: bool) -> [usize; 3] {
+    fn rows(&self, s: &GameSnapshot, left: bool) -> [usize; 7] {
         let len = if left {
             [s.opponent.forecast.rows.len(), 0, s.opp_played_cards.len().max(1)]
         } else if s.mode == GameMode::ArenaDraft {
             [s.my_deck_remaining.len().max(1), 0, 0]
         } else {
             [
-                (s.my_deck_remaining.len() + usize::from(s.unidentified_deck_count() > 0)).max(1),
+                (s.my_deck_remaining.len()
+                    + s.spent_rows().len()
+                    + usize::from(s.unidentified_deck_count() > 0))
+                .max(1),
                 s.my_hand.len().max(1),
                 s.my_played_cards.len().max(1),
             ]
         };
+        let r = s.inserts(left);
         std::array::from_fn(|i| {
-            if self.folded[if left && i == 0 { 3 } else { i }] {
+            if self.folded[section_slot(left, i)] {
                 0
+            } else if i == 6 {
+                s.graveyard(left).len()
+            } else if i == 5 {
+                s.field(left).len()
+            } else if i == 3 {
+                r.active.len()
+            } else if i == 4 {
+                r.history.len()
             } else {
                 len[i]
             }
         })
     }
     fn fixed(&self, s: &GameSnapshot, left: bool) -> f32 {
+        let r = s.inserts(left);
         HEAD + PAD
             + stats::height(s, left)
+            + if s.graveyard(left).is_empty() { 0. } else { BAR }
+            + table::height(s)
+            + if s.field(left).is_empty() { 0. } else { BAR }
+            + if r.active.is_empty() { 0. } else { BAR }
+            + if r.history.is_empty() { 0. } else { BAR }
             + if left {
                 BAR * 2.
                     + if s.opponent.forecast.title.is_empty() {
@@ -124,26 +155,55 @@ impl Panel {
         if !left && s.mode == GameMode::ArenaDraft && !s.arena_draft.hero_rows.is_empty() {
             return HEAD + BAR + STEP * s.arena_draft.hero_rows.len() as f32 + PAD;
         }
+        let rows = self.capped(s, left);
+        self.fixed(s, left) + STEP * rows.iter().sum::<usize>() as f32
+    }
+    fn capped(&self, s: &GameSnapshot, left: bool) -> [usize; 7] {
         let mut rows = self.rows(s, left);
         if left {
             rows[0] = rows[0].min(6);
         }
-        self.fixed(s, left) + STEP * rows.iter().sum::<usize>() as f32
+        rows[3] = rows[3].min(5);
+        rows[4] = rows[4].min(3);
+        rows[5] = rows[5].min(4);
+        rows[6] = rows[6].min(4);
+        rows
     }
-    fn layout(&self, s: &GameSnapshot, left: bool, h: f32) -> ([usize; 3], f32) {
-        let rows = self.rows(s, left);
-        let avail = (h - self.fixed(s, left)).max(1.);
-        let mut visible = rows;
-        if left {
-            visible[0] = visible[0].min(6);
+    // 牌序和奥秘也可滚动，先为每个展开的列表留一行。
+    fn layout(&self, s: &GameSnapshot, left: bool, h: f32) -> ([usize; 7], f32, usize, bool) {
+        let rows = self.capped(s, left);
+        let reserve = rows.iter().filter(|&&n| n > 0).count() as f32 * MIN_STEP;
+        let (aux, pitch) = if left {
+            (if self.folded[1] { 0 } else { s.opp_secrets.len() }, 22.)
+        } else if s.mode == GameMode::ArenaDraft {
+            (0, ORDER_STEP)
+        } else {
+            (self.order_rows(s), ORDER_STEP)
+        };
+        let mut free = h - self.fixed(s, left);
+        // 先保证各列表能读到一行，极矮窗口暂时让出计时和水晶所在行。
+        let compact = free + (aux.saturating_sub(1) as f32) * pitch < reserve;
+        if compact {
+            free += table::height(s);
         }
+        let shrink = (((reserve - free) / pitch).ceil() as usize).min(aux.saturating_sub(1));
+        let avail = (free + shrink as f32 * pitch).max(1.);
+        let mut visible = rows;
         let max = ((avail / MIN_STEP) as usize).max(rows.iter().filter(|&&n| n > 0).count());
         while visible.iter().sum::<usize>() > max {
-            let idx = (0..3).max_by_key(|&i| visible[i]).unwrap();
+            let idx = (0..visible.len()).max_by_key(|&i| visible[i]).unwrap();
             visible[idx] -= 1;
         }
         let step = (avail / visible.iter().sum::<usize>().max(1) as f32).min(STEP);
-        (visible, step)
+        (visible, step, aux - shrink, compact)
+    }
+}
+
+fn section_slot(left: bool, i: usize) -> usize {
+    match i {
+        0 if left => 3,
+        3..=6 => i + 1,
+        _ => i,
     }
 }
 
@@ -545,7 +605,11 @@ pub(super) fn row(
     draw_text_shadow(
         rt,
         &res.font_center_bold,
-        &card.cost.to_string(),
+        &if card.cost < 0 {
+            "?".into()
+        } else {
+            card.cost.to_string()
+        },
         x + 1.,
         y,
         mana,
@@ -643,8 +707,8 @@ fn known_order(
     s: &GameSnapshot,
     w: f32,
     y: f32,
+    visible: usize,
 ) -> f32 {
-    let visible = tiles.panel.order_rows(s);
     let n = s.deck_order.len();
     let limit = n.saturating_sub(visible);
     let start = tiles.panel.start[3].min(limit);
@@ -850,19 +914,26 @@ pub(super) fn render(
         return unsafe { rt.EndDraw(None, None) };
     }
     header(rt, res, s, w, left);
-    let (visible, step) = tiles.panel.layout(s, left, h);
+    let (visible, step, aux, compact) = tiles.panel.layout(s, left, h);
     let rows = tiles.panel.rows(s, left);
     let mut y = HEAD;
     if !draft {
         stats::ribbon(rt, res, tiles, s, left, w, y);
         y += stats::height(s, left);
+        if !compact {
+            y = table::status(rt, res, s, left, w, y);
+        }
         if !left && !s.deck_order.is_empty() {
-            y = known_order(rt, res, tiles, s, w, y);
+            y = known_order(rt, res, tiles, s, w, y, aux);
         }
     }
     let mut hand_cards = vec![];
     if left {
-        let mana = format!("{} / {} 费", s.opp_mana, s.opp_max_mana);
+        let mana = if s.table.options.mana && !compact {
+            "从左到右".to_string()
+        } else {
+            format!("{} / {} 费", s.opp_mana, s.opp_max_mana)
+        };
         let hp = if s.opp_hero_armor > 0 {
             format!("♥ {}+{}", s.opp_hero_hp, s.opp_hero_armor)
         } else {
@@ -898,10 +969,14 @@ pub(super) fn render(
         }
         y += BAR + body;
         if !s.opp_secrets.is_empty() {
-            let body = if tiles.panel.folded[1] {
-                0.
+            let body = aux as f32 * 22.;
+            let limit = s.opp_secrets.len().saturating_sub(aux);
+            let start = tiles.panel.start[1].min(limit);
+            tiles.panel.start[1] = start;
+            let hint = if limit > 0 && aux > 0 {
+                format!("{}–{} / {} ↕", start + 1, start + aux, s.opp_secrets.len())
             } else {
-                s.opp_secrets.len() as f32 * 22.
+                "悬停看候选".into()
             };
             bar(
                 rt,
@@ -912,14 +987,14 @@ pub(super) fn render(
                 w,
                 "奥秘",
                 s.opp_secrets.len() as i32,
-                "悬停看候选",
+                &hint,
                 rgba(222, 164, 255, 1.),
                 body,
-                0,
+                limit,
             );
             y += BAR;
             if body > 0. {
-                for secret in &s.opp_secrets {
+                for secret in s.opp_secrets.iter().skip(start).take(aux) {
                     let names = &secret.possible_names;
                     let count = names.len();
                     let mut shown = count.min(3);
@@ -979,14 +1054,104 @@ pub(super) fn render(
     } else {
         0
     };
-    for i in 0..3 {
+    let inserts = s.inserts(left);
+    for i in [3, 0, 1, 5, 2, 4, 6] {
+        if i == 6 && s.graveyard(left).is_empty() {
+            continue;
+        }
         let prediction = left && i == 0;
-        let slot = if prediction { 3 } else { i };
+        let slot = section_slot(left, i);
         let forecast = &s.opponent.forecast;
         if (left && i == 1) || (prediction && forecast.title.is_empty()) || (draft && i != 0) {
             continue;
         }
-        let cards = match i {
+        if i == 5 {
+            y = table::board(rt, res, tiles, s, left, w, y, step, visible[i], slot);
+            continue;
+        }
+        if i == 3 || i == 4 {
+            let active = i == 3;
+            let items = if active { &inserts.active } else { &inserts.history };
+            if items.is_empty() {
+                continue;
+            }
+            let limit = rows[i].saturating_sub(visible[i]);
+            let start = tiles.panel.start[slot].min(limit);
+            tiles.panel.start[slot] = start;
+            let hint = if limit > 0 {
+                format!("{}–{} / {} ↕", start + 1, start + visible[i], rows[i])
+            } else if !active {
+                "最近优先".into()
+            } else if inserts.plagues > 0 {
+                format!(
+                    "{}疫病 ×{}",
+                    if inserts.endless { "无尽" } else { "" },
+                    inserts.plagues
+                )
+            } else if inserts.bombs > 0 {
+                format!("炸弹 ×{}", inserts.bombs)
+            } else {
+                "已计入牌库".into()
+            };
+            let title = if !active {
+                "其他去向"
+            } else if left {
+                "已知在库"
+            } else {
+                "牌库变动"
+            };
+            let count = items.iter().map(|r| r.card.total).sum();
+            let accent = if active { rgba(255, 184, 127, 1.) } else { muted() };
+            bar(
+                rt,
+                res,
+                tiles.panel,
+                slot,
+                y,
+                w,
+                title,
+                count,
+                &hint,
+                accent,
+                step * visible[i] as f32,
+                limit,
+            );
+            y += BAR;
+            for item in items.iter().skip(start).take(visible[i]) {
+                let cast = matches!(item.label, "抽到施放" | "已施放");
+                let (ink, color) = if cast {
+                    (rgba(92, 42, 46, 1.), rgba(255, 194, 147, 1.))
+                } else {
+                    (rgba(51, 51, 79, 1.), rgba(197, 210, 255, 1.))
+                };
+                let tag = if item.inferred && active {
+                    "含推断"
+                } else {
+                    item.label
+                };
+                fill_round_rect(rt, PAD, y, 62., step - 1., 2., ink);
+                draw_text(rt, &res.font_center_bold, tag, PAD, y, 62., step - 1., color);
+                row(
+                    rt,
+                    res,
+                    tiles,
+                    PAD + 63.,
+                    y,
+                    w - PAD * 2. - 63.,
+                    step - 1.,
+                    &item.card,
+                    false,
+                );
+                if let Some(hit) = tiles.hits.last_mut() {
+                    hit.id = item.hover_id(left, active);
+                    hit.rect.left = PAD;
+                }
+                y += step;
+            }
+            continue;
+        }
+        let cards: &[DeckCardView] = match i {
+            6 => s.graveyard(left),
             0 if prediction => &forecast.rows,
             0 => &s.my_deck_remaining,
             1 => &hand_cards,
@@ -994,12 +1159,22 @@ pub(super) fn render(
             _ => &s.my_played_cards,
         };
         let count = match i {
+            0 if prediction && s.opponent.specified => cards.iter().map(|c| c.total).sum(),
             0 if draft || prediction => cards.len() as i32,
             0 => s.my_deck_count,
             1 => cards.len() as i32,
             _ => cards.iter().map(|c| c.total).sum(),
         };
         let (title, desc, accent) = match i {
+            6 => (
+                "墓地",
+                if s.table.options.hide_grave_generated {
+                    "原牌"
+                } else {
+                    "公开卡牌"
+                },
+                rgba(205, 176, 246, 1.),
+            ),
             0 if prediction => (forecast.title.as_str(), "仅供参考", gold()),
             0 if draft => (
                 "卡牌种类",
@@ -1014,10 +1189,17 @@ pub(super) fn render(
             ),
             0 => ("剩余卡牌", "下一抽概率", rgba(152, 207, 255, 1.)),
             1 => ("手牌", "从左到右", rgba(125, 224, 195, 1.)),
+            _ if left && s.table.options.left_cost || !left && s.table.options.right_cost => {
+                ("已打出", "费用升序", gold())
+            }
             _ if left => ("已打出", "✦ 衍生", gold()),
             _ => ("已打出", "最近优先", gold()),
         };
-        let limit = rows[i].saturating_sub(visible[i]);
+        let limit = if tiles.panel.folded[slot] {
+            0
+        } else {
+            rows[i].saturating_sub(visible[i])
+        };
         let start = tiles.panel.start[slot].min(limit);
         tiles.panel.start[slot] = start;
         let hint = if limit > 0 {
@@ -1060,7 +1242,17 @@ pub(super) fn render(
             y += extra;
         }
         for j in start..start + visible[i] {
-            if let Some(card) = cards.get(j) {
+            if !left
+                && !draft
+                && i == 0
+                && !s.spent_rows().is_empty()
+                && j >= cards.len() + usize::from(unknown > 0)
+            {
+                if let Some(card) = s.spent_rows().get(j - cards.len() - usize::from(unknown > 0)) {
+                    row(rt, res, tiles, PAD, y, w - 2. * PAD, step - 1., card, false);
+                    fill_round_rect(rt, PAD, y, w - 2. * PAD, step - 1., 0., rgba(16, 14, 22, 0.6));
+                }
+            } else if let Some(card) = cards.get(j) {
                 let mut adjusted;
                 let card = if draft && s.arena_draft.counts_pending() {
                     adjusted = card.clone();
@@ -1080,7 +1272,7 @@ pub(super) fn render(
                     card,
                     i == 0 && !draft && (!prediction || card.draw_prob_pct > 0.),
                 );
-                if !left && !draft {
+                if !left && !draft && i < 3 {
                     use crate::carddb::impact::Zone;
                     let zone = [Zone::Deck, Zone::Hand, Zone::Played][i];
                     let eid = if i == 1 { s.my_hand[j].id } else { 0 };
