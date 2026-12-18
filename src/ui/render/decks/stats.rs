@@ -1,5 +1,16 @@
+//! Firestone 计数器数据描述符、矢量图标与冰蓝主题悬停详情浮窗。
 use super::*;
 use crate::counters::Counters;
+
+#[derive(Clone, Debug)]
+pub struct CounterBadge {
+    pub slot: usize,
+    pub value: String,
+    pub border: D2D1_COLOR_F,
+    pub art_id: &'static str,
+    /// `true` 表示场攻样式（Firestone `attack-counter`：圆内数字 + 顶部图标）
+    pub is_attack: bool,
+}
 
 fn counters(s: &GameSnapshot, left: bool) -> &Counters {
     if left {
@@ -8,291 +19,298 @@ fn counters(s: &GameSnapshot, left: bool) -> &Counters {
         &s.my_stats
     }
 }
-pub(super) fn height(s: &GameSnapshot, left: bool) -> f32 {
-    if s.mode == GameMode::ArenaDraft {
-        0.
-    } else if s.in_match() && s.table.options.mechanics && !counters(s, left).progress.lines.is_empty() {
-        73.
-    } else {
-        49.
-    }
-}
 
-// 宽度仅 14 DIP，直接画图形避免系统符号字体不全。
-fn icon(rt: &ID2D1RenderTarget, i: usize, x: f32, y: f32, c: D2D1_COLOR_F) {
-    let stroke = |a: f32, b: f32, p: f32, q: f32| line(rt, (x + a, y + b), (x + p, y + q), 1.5, c);
-    match i {
-        0 => {
-            for d in [-1., 1.] {
-                stroke(-6. * d, 6., 5.5 * d, -5.5);
-                stroke(-5.7 * d, 1.5, -1.5 * d, 5.7);
-                stroke(3. * d, -5.5, 5.5 * d, -5.5);
-                stroke(5.5 * d, -5.5, 5.5 * d, -3.);
-            }
-        }
-        1 => {
-            for d in [-1., 1.] {
-                stroke(0., -4., 6. * d, -6.);
-                stroke(6. * d, -6., 6. * d, 4.);
-                stroke(6. * d, 4., 0., 6.);
-                stroke(0., -4., 0., 6.);
-            }
-        }
-        2 => {
-            fill_round_rect(rt, x - 6., y - 6., 12., 10., 5., c);
-            fill_round_rect(rt, x - 3.5, y + 1., 7., 5., 1., c);
-            for d in [-1., 1.] {
-                fill_round_rect(
-                    rt,
-                    x + 2.55 * d - 1.45,
-                    y - 2.5,
-                    2.9,
-                    3.,
-                    1.4,
-                    rgba(27, 20, 31, 1.),
-                );
-            }
-        }
-        3 => {
-            for (j, v) in [5., 11., 8.].into_iter().enumerate() {
-                fill_round_rect(rt, x - 6. + j as f32 * 4.5, y + 5. - v, 3., v, 1., c);
-            }
-        }
-        4 => {
-            for d in [-1., 1.] {
-                stroke(-7., 0., 0., 4.8 * d);
-                stroke(0., 4.8 * d, 7., 0.);
-            }
-            fill_round_rect(rt, x - 2.2, y - 2.2, 4.4, 4.4, 2., c);
-        }
-        7 => {
-            for d in [-1., 1.] {
-                stroke(0., -7., 6. * d, -4.);
-                stroke(6. * d, -4., 5. * d, 2.);
-                stroke(5. * d, 2., 0., 7.);
-            }
-            stroke(0., -3., 0., 3.);
-            stroke(-3., 0., 3., 0.);
-        }
-        6 => {
-            stroke(-5., 6., 5., -5.);
-            stroke(-4., -6., 2., -6.);
-            stroke(2., -6., 6., -2.);
-            stroke(6., -2., 6., 4.);
-        }
-        8 => {
-            stroke(-4., 0., 2., -7.);
-            stroke(-4., 0., 4., 0.);
-            stroke(4., 0., -2., 7.);
-        }
-        9 => {
-            stroke(-5., -4., -1., -4.);
-            stroke(-1., -4., -1., 0.);
-            stroke(-1., 0., -5., 0.);
-            stroke(-5., 0., -5., 6.);
-            stroke(2., -4., 6., 6.);
-        }
-        _ => {
-            for d in [-1., 1.] {
-                stroke(0., -7., d * 5., 0.);
-                stroke(d * 5., 0., 0., 7.);
-                stroke(0., -6., 0., 6.);
-            }
-        }
+/// 生成单侧当前活跃的 Firestone 独立圆形计数器列表（仅显示相关/非零项，避免画面杂乱）
+pub fn collect_counters(s: &GameSnapshot, left: bool) -> Vec<CounterBadge> {
+    if !s.in_match() {
+        return vec![];
     }
-}
-pub(super) fn ribbon(
-    rt: &ID2D1RenderTarget,
-    res: &D2dResources,
-    t: &mut TileRenderer<'_>,
-    s: &GameSnapshot,
-    left: bool,
-    w: f32,
-    y: f32,
-) {
+    let opt = &s.table.options;
     let c = counters(s, left);
-    let side = if left { "left" } else { "right" };
-    let blue = rgba(115, 204, 255, 1.);
-    let purple = rgba(211, 156, 255, 1.);
-    let rose = rgba(251, 145, 151, 1.);
-    let mint = rgba(124, 224, 190, 1.);
-    if height(s, left) > 49. {
-        let top = y + 49.;
-        let p = &c.progress;
-        fill_round_rect(rt, 0., top, w, 23., 0., rgba(43, 35, 54, 1.));
-        if !p.rune_label.is_empty() {
-            draw_text(rt, &res.font_small, "符文", 10., top, 32., 23., muted());
-            let label = if p.rune_label.chars().count() > 4 {
-                "见详情"
-            } else {
-                p.rune_label.as_str()
-            };
-            for (i, key) in label.chars().enumerate() {
-                let x = 42. + i as f32 * 19.;
-                let accent = match key {
-                    '血' => rose,
-                    '冰' => blue,
-                    '邪' => mint,
-                    _ => muted(),
-                };
-                draw_text(
-                    rt,
-                    &res.font_center_bold,
-                    &key.to_string(),
-                    x,
-                    top,
-                    19.,
-                    23.,
-                    accent,
-                );
-            }
-            draw_text(
-                rt,
-                &res.font_right,
-                &format!("尸体 {} · 已用 {}", c.corpses, p.corpses_spent),
-                120.,
-                top,
-                w - 130.,
-                23.,
-                mint,
-            );
-        } else {
-            let lines = &p.lines;
-            draw_text(rt, &res.font_small, &lines[0], 10., top, w - 76., 23., cream());
-            let note = if lines.len() > 1 {
-                format!("+{} 项", lines.len() - 1)
-            } else {
-                "详情".into()
-            };
-            draw_text(rt, &res.font_right, &note, w - 70., top, 60., 23., purple);
-        }
-        t.hits.push(CardHit {
-            id: format!("counter:{side}:12"),
-            rect: D2D_RECT_F {
-                left: 0.,
-                right: w,
-                top,
-                bottom: top + 23.,
-            },
+    let mut items = Vec::new();
+    let show_atk = if left {
+        opt.show_opp_attack_counter
+    } else {
+        opt.show_attack_counter
+    };
+    if show_atk && (c.attack > 0 || s.is_demo) && !opt.disabled_counters.contains(&0) {
+        items.push(CounterBadge {
+            slot: 0,
+            value: c.attack.to_string(),
+            border: c1(),
+            art_id: "",
+            is_attack: true,
         });
     }
-    let mut items = vec![
-        (0, c.attack.to_string(), gold(), ""),
-        (1, c.schools.len().to_string(), blue, ""),
-        (2, c.dead.to_string(), purple, ""),
-        (3, c.cards_turn.to_string(), mint, ""),
-        (7, c.powers.to_string(), rose, ""),
-    ];
+    if !opt.show_counters || !opt.mechanics {
+        return items;
+    }
+    let blue = rgba(0x5b, 0xb5, 0xff, 1.0);
+    let purple = rgba(0xc4, 0x8a, 0xff, 1.0);
+    let rose = rgba(0xff, 0x7b, 0x89, 1.0);
+    let mint = rgba(0x61, 0xd8, 0xa8, 1.0);
+
+    if (if left { &s.opp_class } else { &s.my_class }) == "DEATHKNIGHT" {
+        items.push(CounterBadge {
+            slot: 10,
+            value: c.corpses.to_string(),
+            border: mint,
+            art_id: "RLK_503",
+            is_attack: false,
+        });
+    }
     if c.plagues_shuffled > 0 {
-        items.push((11, c.plagues_shuffled.to_string(), mint, "TTN_850"));
+        items.push(CounterBadge {
+            slot: 11,
+            value: c.plagues_shuffled.to_string(),
+            border: mint,
+            art_id: "TTN_850",
+            is_attack: false,
+        });
     }
     if c.cult || c.eye > 0 || c.abilities != 0 {
-        items.push((
-            4,
-            if c.abilities != 0 {
+        items.push(CounterBadge {
+            slot: 4,
+            value: if c.abilities != 0 {
                 format!("{}/4", c.abilities.count_ones())
+            } else if let Some((a, b)) = c.cult_stats {
+                format!("{a}/{b}")
             } else {
                 (c.cthun + c.eye).to_string()
             },
-            purple,
-            if c.eye > 0 || c.abilities != 0 {
-                "BE_013"
-            } else {
-                "OG_280"
-            },
-        ));
+            border: purple,
+            art_id: if c.eye > 0 || c.abilities != 0 { "BE_013" } else { "OG_280" },
+            is_attack: false,
+        });
     }
     if c.shattered {
-        items.push((5, format!("{}/4", c.fragments.count_ones()), purple, "DMF_254"));
+        items.push(CounterBadge {
+            slot: 5,
+            value: format!("{}/4", c.fragments.count_ones()),
+            border: purple,
+            art_id: "DMF_254",
+            is_attack: false,
+        });
     }
     if c.excavate > 0 {
-        items.push((6, c.excavate.to_string(), gold(), "WW_001"));
+        items.push(CounterBadge {
+            slot: 6,
+            value: c.excavate.to_string(),
+            border: gold(),
+            art_id: "WW_001",
+            is_attack: false,
+        });
     }
-    if (if left { &s.opp_class } else { &s.my_class }) == "DEATHKNIGHT" {
-        items.push((10, c.corpses.to_string(), mint, "RLK_503"));
+    if !c.schools.is_empty() {
+        items.push(CounterBadge {
+            slot: 1,
+            value: c.schools.len().to_string(),
+            border: blue,
+            art_id: "",
+            is_attack: false,
+        });
+    }
+    if c.dead > 0 {
+        items.push(CounterBadge {
+            slot: 2,
+            value: c.dead.to_string(),
+            border: purple,
+            art_id: "",
+            is_attack: false,
+        });
+    }
+    if c.cards_turn > 0 {
+        items.push(CounterBadge {
+            slot: 3,
+            value: c.cards_turn.to_string(),
+            border: c1(),
+            art_id: "",
+            is_attack: false,
+        });
     }
     if c.overload > 0 {
-        items.push((8, c.overload.to_string(), blue, ""));
+        items.push(CounterBadge {
+            slot: 8,
+            value: c.overload.to_string(),
+            border: blue,
+            art_id: "",
+            is_attack: false,
+        });
     }
     if c.fatigue > 0 {
-        items.push((9, c.fatigue.to_string(), rose, ""));
-    }
-    let max_items = ((w - 6.) / 35.).floor() as usize;
-    if items.len() > max_items {
-        items.remove(4);
-    }
-    items.truncate(max_items.max(1));
-    let pitch = ((w - 6.) / items.len() as f32).min(52.);
-    let margin = (w - pitch * items.len() as f32) / 2.;
-    for (j, (idx, value, accent, art)) in items.into_iter().enumerate() {
-        let x = margin + pitch * (j as f32 + 0.5);
-        let cy = y + 28.;
-        t.hits.push(CardHit {
-            id: format!("counter:{side}:{idx}"),
-            rect: D2D_RECT_F {
-                left: x - 17.,
-                right: x + 17.,
-                top: y + 2.,
-                bottom: y + 45.,
-            },
+        items.push(CounterBadge {
+            slot: 9,
+            value: c.fatigue.to_string(),
+            border: rose,
+            art_id: "",
+            is_attack: false,
         });
-        let dark = rgba(19, 16, 26, 1.);
-        fill_grad_round_rect(
-            rt,
-            x - 14.,
-            cy - 14.,
-            28.,
-            28.,
-            14.,
-            D2D1_COLOR_F { a: 0.42, ..accent },
-            rgba(27, 20, 37, 1.),
-            false,
-        );
-        if let Some(bmp) = get_card_tile_bitmap(rt, t, art) {
-            let size = unsafe { bmp.GetSize() };
-            let d = size.width.min(size.height) * 0.5;
-            let src = D2D_RECT_F {
-                left: size.width * 0.5 - d,
-                top: size.height * 0.5 - d,
-                right: size.width * 0.5 + d,
-                bottom: size.height * 0.5 + d,
-            };
-            let dst = D2D_RECT_F {
-                left: x - 13.5,
-                right: x + 13.5,
-                top: cy - 13.5,
-                bottom: cy + 13.5,
-            };
-            unsafe {
-                rt.DrawBitmap(
-                    bmp,
-                    Some(&dst),
-                    1.,
-                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                    Some(&src),
-                );
+    }
+    if !c.progress.lines.is_empty() && c.progress.rune_label.is_empty() {
+        items.push(CounterBadge {
+            slot: 12,
+            value: c.progress.lines.len().to_string(),
+            border: gold(),
+            art_id: "",
+            is_attack: false,
+        });
+    }
+    let teal = rgba(0x48, 0xe8, 0xd8, 1.0);
+    if c.progress.elemental_streak > 0 {
+        items.push(CounterBadge {
+            slot: 13,
+            value: c.progress.elemental_streak.to_string(),
+            border: gold(),
+            art_id: "UNG_813",
+            is_attack: false,
+        });
+    }
+    if c.progress.combo_played > 0 {
+        items.push(CounterBadge {
+            slot: 14,
+            value: c.progress.combo_played.to_string(),
+            border: purple,
+            art_id: "EX1_129",
+            is_attack: false,
+        });
+    }
+    if c.progress.other_class_played > 0 {
+        items.push(CounterBadge {
+            slot: 15,
+            value: c.progress.other_class_played.to_string(),
+            border: teal,
+            art_id: "LOE_012",
+            is_attack: false,
+        });
+    }
+    if c.progress.has_ceaseless_expanse {
+        items.push(CounterBadge {
+            slot: 16,
+            value: (100 - c.progress.ceaseless_count).max(0).to_string(),
+            border: gold(),
+            art_id: "GDB_142",
+            is_attack: false,
+        });
+    }
+    if c.progress.damage_taken_on_turn > 0 {
+        items.push(CounterBadge {
+            slot: 17,
+            value: c.progress.damage_taken_on_turn.to_string(),
+            border: rose,
+            art_id: "SW_091",
+            is_attack: false,
+        });
+    }
+    if c.progress.locations_used > 0 {
+        items.push(CounterBadge {
+            slot: 18,
+            value: c.progress.locations_used.to_string(),
+            border: c1(),
+            art_id: "REV_018",
+            is_attack: false,
+        });
+    }
+    if c.progress.corpses_spent > 0 && (if left { &s.opp_class } else { &s.my_class }) == "DEATHKNIGHT" {
+        items.push(CounterBadge {
+            slot: 19,
+            value: c.progress.corpses_spent.to_string(),
+            border: mint,
+            art_id: "RLK_741",
+            is_attack: false,
+        });
+    }
+    if !opt.disabled_counters.is_empty() {
+        items.retain(|it| !opt.disabled_counters.contains(&it.slot));
+    }
+    items.truncate(10);
+    items
+}
+
+/// 计数器矢量图标（供独立圆形徽章在无卡图时绘制）
+pub fn draw_counter_icon(rt: &ID2D1RenderTarget, slot: usize, x: f32, y: f32, r: f32, c: D2D1_COLOR_F) {
+    let k = r / 8.0;
+    let stroke = |a: f32, b: f32, p: f32, q: f32| {
+        draw_line(rt, (x + a * k, y + b * k), (x + p * k, y + q * k), (1.45 * k).max(1.1), c);
+    };
+    match slot {
+        0 => {
+            // 交叉剑（场攻）
+            for d in [-1.0, 1.0] {
+                stroke(-5.5 * d, 5.5, 5.2 * d, -5.2);
+                stroke(-5.2 * d, 1.4, -1.4 * d, 5.2);
             }
-            stroke_round_rect(rt, x - 16.5, cy - 16.5, 33., 33., 16.5, 7., dark);
-        } else {
-            icon(rt, idx, x, cy + 1., accent);
         }
-        stroke_round_rect(rt, x - 14., cy - 14., 28., 28., 14., 1.45, accent);
-        let badge = (value.len() as f32 * 8. + 7.).max(19.);
-        fill_round_rect(rt, x - badge / 2. - 1., y + 2., badge + 2., 17., 6., dark);
-        fill_round_rect(rt, x - badge / 2., y + 3., badge, 15., 5., accent);
-        draw_text(
-            rt,
-            &res.font_center_bold,
-            &value,
-            x - badge / 2.,
-            y + 2.,
-            badge,
-            16.,
-            dark,
-        );
+        1 => {
+            // 法术书
+            for d in [-1.0, 1.0] {
+                stroke(0.0, -3.8, 5.8 * d, -5.6);
+                stroke(5.8 * d, -5.6, 5.8 * d, 3.8);
+                stroke(5.8 * d, 3.8, 0.0, 5.6);
+                stroke(0.0, -3.8, 0.0, 5.6);
+            }
+        }
+        2 => {
+            // 骷髅（阵亡随从）
+            fill_round_rect(rt, x - 5.5 * k, y - 5.5 * k, 11.0 * k, 9.2 * k, 4.6 * k, c);
+            fill_round_rect(rt, x - 3.2 * k, y + 1.0 * k, 6.4 * k, 4.6 * k, 1.0 * k, c);
+            for d in [-1.0, 1.0] {
+                fill_circle(rt, x + 2.3 * d * k, y - 1.2 * k, 1.35 * k, c7());
+            }
+        }
+        3 => {
+            // 本回合出牌（扇形卡牌）
+            for (j, v) in [4.5, 10.0, 7.2].into_iter().enumerate() {
+                fill_rect(rt, x + (-5.6 + j as f32 * 4.2) * k, y + (4.8 - v) * k, 2.8 * k, v * k, c);
+            }
+        }
+        4 => {
+            // 克苏恩之眼
+            for d in [-1.0, 1.0] {
+                stroke(-6.5, 0.0, 0.0, 4.4 * d);
+                stroke(0.0, 4.4 * d, 6.5, 0.0);
+            }
+            fill_circle(rt, x, y, 2.1 * k, c);
+        }
+        6 => {
+            // 发掘镐
+            stroke(-4.8, 5.4, 4.6, -4.6);
+            stroke(-3.8, -5.5, 2.0, -5.5);
+            stroke(2.0, -5.5, 5.5, -2.0);
+            stroke(5.5, -2.0, 5.5, 3.8);
+        }
+        8 => {
+            // 过载闪电
+            stroke(-3.6, 0.0, 1.8, -6.2);
+            stroke(-3.6, 0.0, 3.6, 0.0);
+            stroke(3.6, 0.0, -1.8, 6.2);
+        }
+        9 => {
+            // 疲劳
+            stroke(-4.5, -3.5, -1.0, -3.5);
+            stroke(-1.0, -3.5, -1.0, 0.0);
+            stroke(-1.0, 0.0, -4.5, 0.0);
+            stroke(-4.5, 0.0, -4.5, 5.2);
+            stroke(1.8, -3.5, 5.4, 5.2);
+        }
+        12..=19 => {
+            // 机制星芒
+            stroke(0.0, -6.0, 0.0, 6.0);
+            stroke(-6.0, 0.0, 6.0, 0.0);
+            stroke(-3.8, -3.8, 3.8, 3.8);
+            stroke(-3.8, 3.8, 3.8, -3.8);
+        }
+        _ => {
+            // 菱形/符文
+            for d in [-1.0, 1.0] {
+                stroke(0.0, -6.2, d * 4.5, 0.0);
+                stroke(d * 4.5, 0.0, 0.0, 6.2);
+            }
+            stroke(0.0, -5.2, 0.0, 5.2);
+        }
     }
 }
 
+/// 计数器悬停详情浮窗（Firestone 深蓝冰蓝主题）
 pub fn counter_detail(
     rt: &ID2D1RenderTarget,
     res: &D2dResources,
@@ -307,6 +325,43 @@ pub fn counter_detail(
     let side = if left { "对手" } else { "我方" };
     let mut lines = vec![];
     let title = match slot {
+        13..=19 => {
+            match slot {
+                13 => {
+                    lines.push(format!("连续打出元素  {} 回合", c.progress.elemental_streak));
+                    lines.push(format!("本局累计打出元素  {} 张", c.progress.elementals));
+                    "元素连击"
+                }
+                14 => {
+                    lines.push(format!("本局打出连击牌  {} 张", c.progress.combo_played));
+                    "连击牌计数"
+                }
+                15 => {
+                    lines.push(format!("本局打出他职业牌  {} 张", c.progress.other_class_played));
+                    lines.push("不含中立牌与当前英雄同职业牌".into());
+                    "他职业牌"
+                }
+                16 => {
+                    lines.push(format!("已累计抽牌/出牌/阵亡  {}", c.progress.ceaseless_count));
+                    lines.push(format!("估算无界空宇当前费用  {}", (100 - c.progress.ceaseless_count).max(0)));
+                    "无界空宇"
+                }
+                17 => {
+                    lines.push(format!("己方回合累计掉血  {}", c.progress.damage_taken_on_turn));
+                    "回合自残"
+                }
+                18 => {
+                    lines.push(format!("本局使用地标次数  {}", c.progress.locations_used));
+                    lines.push(format!("本局打出地标牌  {} 张", c.locations));
+                    "地标使用"
+                }
+                _ => {
+                    lines.push(format!("累计消耗尸体  {}", c.progress.corpses_spent));
+                    lines.push(format!("当前剩余尸体  {}", c.corpses));
+                    "消耗尸体"
+                }
+            }
+        }
         12 => {
             lines.clone_from(&c.progress.lines);
             if !c.progress.rune_label.is_empty() {
@@ -333,10 +388,7 @@ pub fn counter_detail(
                     .sum::<i32>()
             };
             lines.push(format!("累计洗入敌方牌库  {}", c.plagues_shuffled));
-            lines.push(format!(
-                "当前在库  {}    已触发  {}",
-                target.plagues, target.plagues_cast
-            ));
+            lines.push(format!("当前在库  {}    已触发  {}", target.plagues, target.plagues_cast));
             lines.push(format!(
                 "鲜血  {}    邪恶  {}    冰霜  {}",
                 count("TTN_450t"),
@@ -354,10 +406,7 @@ pub fn counter_detail(
             lines.push(format!("随从场攻  {}      英雄攻击  {}", c.attack, hero));
             lines.push(format!(
                 "场上随从  {}      嘲讽  {}",
-                board
-                    .iter()
-                    .filter(|e| e.card_type == "MINION" && !e.dormant)
-                    .count(),
+                board.iter().filter(|e| e.card_type == "MINION" && !e.dormant).count(),
                 board.iter().filter(|e| e.taunt && !e.dormant).count()
             ));
             lines.push("按场上随从攻击力相加，含已攻击".into());
@@ -365,16 +414,9 @@ pub fn counter_detail(
             "场攻"
         }
         1 => {
-            lines.push(format!(
-                "法术 {} 张     已见 {} 种派系",
-                c.spells,
-                c.schools.len()
-            ));
+            lines.push(format!("法术 {} 张     已见 {} 种派系", c.spells, c.schools.len()));
             for name in ["奥术", "火焰", "冰霜", "自然", "神圣", "暗影", "邪能"] {
-                lines.push(format!(
-                    "{name}     {}",
-                    c.schools.get(name).copied().unwrap_or(0)
-                ));
+                lines.push(format!("{name}     {}", c.schools.get(name).copied().unwrap_or(0)));
             }
             lines.push("只计已公开的打出记录，无派系不计种类".into());
             "法术派系"
@@ -405,24 +447,15 @@ pub fn counter_detail(
         }
         3 | 6 | 8 | 9 | 10 => {
             lines.push(format!("本回合抽牌  {}    出牌  {}", c.drew_turn, c.cards_turn));
-            lines.push(format!(
-                "已见抽牌  {}    累计治疗  {}",
-                c.progress.drawn, c.progress.healed
-            ));
+            lines.push(format!("已见抽牌  {}    累计治疗  {}", c.progress.drawn, c.progress.healed));
             lines.push(format!(
                 "累计过载  {}    消耗尸体  {}",
                 c.progress.overload_total, c.progress.corpses_spent
             ));
             lines.push(format!("累计消耗法力  {}    过载  {}", c.spent, c.overload));
-            lines.push(format!(
-                "英雄技能  {} 次    技能伤害  {}",
-                c.powers, c.power_damage
-            ));
+            lines.push(format!("英雄技能  {} 次    技能伤害  {}", c.powers, c.power_damage));
             lines.push(format!("累计获得护甲  {}    疲劳  {}", c.armor, c.fatigue));
-            lines.push(format!(
-                "武器  {}    地标  {}    奥秘  {}",
-                c.weapons, c.locations, c.secrets
-            ));
+            lines.push(format!("武器  {}    地标  {}    奥秘  {}", c.weapons, c.locations, c.secrets));
             lines.push(format!("打出衍生牌  {}     尸体  {}", c.generated, c.corpses));
             lines.push(format!("发掘阶级  {}", c.excavate));
             if slot == 3 {
@@ -466,14 +499,7 @@ pub fn counter_detail(
                         .skip(pair * 2)
                         .take(2)
                         .map(|(i, name)| {
-                            format!(
-                                "之{name}  {}",
-                                if c.fragments & (1 << i) != 0 {
-                                    "已出"
-                                } else {
-                                    "未见"
-                                }
-                            )
+                            format!("之{name}  {}", if c.fragments & (1 << i) != 0 { "已出" } else { "未见" })
                         })
                         .collect::<Vec<_>>()
                         .join("        "),
@@ -492,31 +518,20 @@ pub fn counter_detail(
     };
     unsafe {
         rt.BeginDraw();
-        rt.Clear(Some(&rgba(27, 22, 34, 1.)));
+        rt.Clear(Some(&c7()));
     }
-    stroke_round_rect(rt, 1., 1., w - 2., h - 2., 6., 1., rgba(154, 121, 91, 1.));
-    draw_text(
-        rt,
-        &res.font_title,
-        &format!("{side} · {title}"),
-        14.,
-        4.,
-        w - 28.,
-        31.,
-        gold(),
-    );
-    draw_gold_divider(rt, 10., 36., w - 10.);
-    for (idx, text) in lines.iter().enumerate() {
-        draw_text(
-            rt,
-            &res.font_small,
-            text,
-            14.,
-            43. + idx as f32 * 23.,
-            w - 24.,
-            23.,
-            cream(),
-        );
+    fill_rect(rt, 0.0, 0.0, w, h, c7());
+    stroke_rect(rt, 0.0, 0.0, w, h, 1.0, c1());
+    fill_rect(rt, 1.0, 1.0, w - 2.0, 32.0, c6());
+    draw_line(rt, (1.0, 33.0), (w - 1.0, 33.0), 1.0, c3());
+    draw_text(rt, &res.font_title_fs, &format!("{side} · {title}"), 12.0, 1.0, w - 24.0, 32.0, c1());
+    let mut y = 40.0;
+    for text in lines {
+        if y + 18.0 > h - 6.0 {
+            break;
+        }
+        draw_text(rt, &res.font_small, &text, 12.0, y, w - 24.0, 20.0, rgb(CARD_NAME_HEX, 0.96));
+        y += 20.5;
     }
     unsafe { rt.EndDraw(None, None) }
 }

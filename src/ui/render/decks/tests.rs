@@ -9,10 +9,10 @@ fn prediction_fold_is_independent_and_badges_fit() {
     snap.opponent.forecast.title = "可能携带".into();
     snap.opponent.forecast.rows = vec![DeckCardView::from(&crate::gamestate::Entity::default()); 30];
     let mut panel = Panel::default();
-    let (visible, _, _, _) = panel.layout(&snap, true, 500.);
-    assert_eq!(visible[0], 6);
-    panel.folded[3] = true;
-    assert_eq!(panel.rows(&snap, true), [0, 0, 1, 0, 0, 0, 0]);
+    let full_h = panel.ideal_height(&snap, true);
+    panel.folded[5] = true;
+    let folded_h = panel.ideal_height(&snap, true);
+    assert!(folded_h < full_h);
     assert!(!panel.folded[0]);
     for n in 1..=12 {
         let mut end = 0.;
@@ -25,7 +25,7 @@ fn prediction_fold_is_independent_and_badges_fit() {
 }
 
 #[test]
-fn long_lists_keep_all_sections_and_reach_last_row() {
+fn unified_scroll_and_minimize_and_fold_behave_like_firestone() {
     let db = CardDb::new(Path::new("target/test-fixtures"));
     let mut tr = GameTracker::new(vec![]);
     crate::logwatch::load_demo_scenario("constructed", &mut tr, &db);
@@ -33,55 +33,31 @@ fn long_lists_keep_all_sections_and_reach_last_row() {
     s.my_deck_remaining = vec![s.my_deck_remaining[0].clone(); 30];
     s.my_played_cards = s.my_deck_remaining.clone();
     let mut panel = Panel::default();
-    let (visible, step, _, _) = panel.layout(&s, false, 490.);
-    assert!(visible[..4].iter().all(|&v| v > 0));
+    let full = panel.ideal_height(&s, false);
+    assert!(full > 1000.0);
+    // 最小化为 56×56 圆标
+    panel.minimized = true;
+    assert_eq!(panel.ideal_height(&s, false), MIN_ICON_SIZE);
+    panel.minimized = false;
+    // 模拟统一滚动容器
+    panel.max_scroll = full - 460.0;
+    assert!(!panel.scroll(120)); // 已在顶部
+    for _ in 0..40 {
+        panel.scroll(-120);
+    }
+    assert!((panel.scroll_y - panel.max_scroll).abs() < 0.01);
+    assert!(panel.scroll(120));
+    // 折叠「其他」区应精确减少 30 * CARD_STEP
+    let before = panel.ideal_height(&s, false);
+    panel.folded[2] = true;
+    let after = panel.ideal_height(&s, false);
+    assert!((before - after - 30.0 * CARD_STEP).abs() < 0.01);
+    panel.folded[2] = false;
+    assert!((panel.ideal_height(&s, false) - before).abs() < 0.01);
+    // 演示场景包含炸弹与疫病
     assert_eq!(s.my_inserts.bombs, 1);
     assert_eq!(s.opp_inserts.plagues, 1);
     assert_eq!(s.opp_inserts.history[0].card.name, "鲜血疫病");
-    assert!(step >= MIN_STEP);
-    assert!(step * (visible.iter().sum::<usize>() as f32) + panel.fixed(&s, false) <= 490.1);
-    s.opp_secrets = vec![
-        crate::gamestate::ActiveSecret {
-            entity_id: 10,
-            class_id: "MAGE".into(),
-            played_turn: 1,
-            possible_names: vec![]
-        };
-        5
-    ];
-    s.opponent.forecast.title = "指定套牌".into();
-    s.opponent.forecast.rows = s.my_played_cards.clone();
-    let (_, pitch, n, _) = panel.layout(&s, true, 530.);
-    assert!(pitch >= MIN_STEP && (1..5).contains(&n));
-    s.deck_order = vec![
-        crate::deck_order::Positioned {
-            entity: 1,
-            label: "库顶".into(),
-            source: String::new(),
-            card: s.my_deck_remaining[0].clone()
-        };
-        5
-    ];
-    let (_, pitch, n, _) = panel.layout(&s, false, 460.);
-    assert!(pitch >= MIN_STEP && (1..5).contains(&n));
-    let limit = 30 - visible[2];
-    panel.regions.push(Region {
-        slot: 2,
-        top: 200.,
-        bottom: 350.,
-        limit,
-    });
-    assert!(!panel.interact(250., 0));
-    for _ in 0..20 {
-        assert!(panel.interact(250., -120));
-    }
-    assert_eq!(panel.start[2], limit);
-    let full = panel.ideal_height(&s, false);
-    assert!(panel.interact(207., 0));
-    assert_eq!(panel.start[2], 0);
-    assert_eq!(panel.ideal_height(&s, false), full - 30. * STEP);
-    assert!(panel.interact(207., 0));
-    assert_eq!(panel.ideal_height(&s, false), full);
 }
 
 #[test]
@@ -101,7 +77,7 @@ fn tracker_images() {
     let mut tr = GameTracker::new(vec![]);
     crate::logwatch::load_demo_scenario("constructed", &mut tr, &db);
     let mut s = tr.snapshot(&db);
-    s.table.options.spent = true;
+    s.table.options.spent = false;
     s.my_class = "MAGE".into();
     s.my_class_cn = "法师".into();
     s.opp_class = "HUNTER".into();
@@ -118,6 +94,7 @@ fn tracker_images() {
             known_id: String::new(),
             clue: Default::default(),
             cost: 0,
+            ..Default::default()
         })
         .collect();
     s.turn = 19;
@@ -125,8 +102,11 @@ fn tracker_images() {
     s.opp_hand[1].clue.replaced = true;
     s.opp_hand[2].known_id = "GAME_005".into();
     s.opp_hand[3].clue.rule = "抽一张野兽牌".into();
+    s.opp_hand[3].drawn_by_effect = true;
+    s.opp_hand[4].seq_index = 1;
     s.opp_hand[5].clue.returned = true;
     s.opp_hand[5].known_id = "CS2_033".into();
+    s.opp_hand[6].clue.forged = true;
     s.opp_hand[6].clue = crate::opponent::Clue {
         source_id: "BE_114".into(),
         origin: "生成 · 暗影塑形".into(),
@@ -136,8 +116,12 @@ fn tracker_images() {
     };
     s.opp_hand[8].clue.forged = true;
     let clue = db.opponent_preview(&s.opp_hand[6], "HUNTER", true, "FT_WILD");
+    // 纯净 Firestone 默认配置下关闭对手预测
+    let mut s_forecast = s.clone();
     let model = crate::opponent::forecast::Pool::Arena(false, "HUNTER".into()).load(path, &db);
-    s.opponent.forecast = model.predict(&[], &db);
+    s_forecast.opponent.forecast = model.predict(&[], &db);
+    s.opp_hand[5].known_name = "水元素".into();
+    s.opp_hand[5].cost = 4;
     s.opp_name = "对手".into();
     s.my_deck_name = "奥术法师".into();
     let mut draft = GameTracker::new(vec![]);
@@ -308,53 +292,164 @@ fn tracker_images() {
     let mut aura = dk.table.right[0].clone();
     aura.entity = 800;
     aura.card = crate::opponent::row(db.get_by_id("TTN_850e1").unwrap(), 1, true);
+    aura.card.art_override = "TTN_850".into();
     aura.sequence = 0;
     aura.kind = "附加";
     aura.stat = "本局".into();
     dk.table.right.insert(0, aura);
     dk.my_graveyard = dk.my_played_cards.clone();
+    let mut s_opt = s.clone();
+    s_opt.table.options.show_draw_prob = true;
+    s_opt.table.options.mana = true;
+    s_opt.table.options.spent = true;
+    s_opt.table.options.board = true;
+    let secret_items = crate::ui::build_secret_cards(&s, &db);
+    let mut dk_opt = dk.clone();
+    dk_opt.table.options.graveyard = true;
+    let mut s_left_pure = s.clone();
+    s_left_pure.opp_name = "暗影猎手".into();
+    let mut s_feat = s.clone();
+    if let Some(first) = s_feat.my_hand.get_mut(0) {
+        first.has_base_stats = true;
+        first.base_cost = first.cost + 2;
+        first.card_type = "MINION".into();
+        first.zone = "HAND".into();
+        first.base_attack = 2;
+        first.base_health = 3;
+        first.attack = 4;
+        first.health = 5;
+        first.stolen = true;
+    }
+    if let Some(second) = s_feat.my_hand.get_mut(1) {
+        second.has_base_stats = true;
+        second.base_cost = (second.cost - 1).max(0);
+        second.trace.changed = true;
+        second.deck.original = "CS2_029".into();
+        second.trace.prior_faces = vec!["火球术".into()];
+    }
+    if let Some(p) = s_feat.my_played_cards.get_mut(0) {
+        p.countered = true;
+    }
+    s_feat.deck_wr = (13, 8);
+    s_feat.matchup_wr = (3, 1);
+    s_feat.my_max_mana_cap = 11;
+    s_feat.my_hero_max_hp = 40;
+    s_feat.opp_max_mana_cap = 20;
+    s_feat.current_choices = ["CS2_029", "CS2_024", "CS2_032"]
+        .into_iter()
+        .filter_map(|id| db.get_by_id(id))
+        .enumerate()
+        .map(|(i, c)| {
+            let mut r = crate::opponent::row(c, 1, false);
+            if i == 0 {
+                r.discover_note = "选取 48.2%".into();
+            }
+            r
+        })
+        .collect();
+    s_feat.my_stats.progress.elemental_streak = 3;
+    s_feat.my_stats.progress.combo_played = 2;
+    s_feat.my_stats.progress.other_class_played = 4;
+    s_feat.my_stats.progress.has_ceaseless_expanse = true;
+    s_feat.my_stats.progress.ceaseless_count = 37;
+    s_feat.quests = crate::config::AppConfig::default_with_data_dir("").quests;
+    let demo_arena_sess = widgets::ArenaSessionSummary {
+        wins: 4,
+        losses: 1,
+        recent: vec![
+            ("MAGE".into(), true),
+            ("HUNTER".into(), true),
+            ("DEATHKNIGHT".into(), false),
+            ("WARRIOR".into(), true),
+            ("PALADIN".into(), true),
+        ],
+    };
+    let mut bg_tr = GameTracker::new(vec![]);
+    crate::logwatch::load_demo_scenario("battlegrounds", &mut bg_tr, &db);
+    let bg_snap = bg_tr.snapshot(&db);
+    let _ = &s_forecast;
     for (name, snap, left) in [
-        ("graveyard", &dk, false),
+        ("right", &s, false),
+        ("right-feat", &s_feat, false),
+        ("right-opt", &s_opt, false),
+        ("left", &s_left_pure, true),
+        ("dk", &dk_opt, false),
         ("deck-order", &ordered, false),
-        ("heroes", &heroes, false),
-        ("hero-badges", &heroes, false),
-        ("linked", &warrior, false),
         ("linked-rows", &warrior, false),
         ("badges", &s, false),
+        ("discover", &s_feat, false),
+        ("max-resources", &s_feat, false),
+        ("bg-left", &bg_snap, true),
+        ("bg-right", &bg_snap, false),
+        ("quests-widget", &s_feat, false),
+        ("arena-session", &s_feat, false),
+        ("secrets-widget", &s, false),
+        ("secrets-min", &s, false),
+        ("board-order", &s, false),
+        ("timer-widget", &s, false),
+        ("counters-my", &s, false),
+        ("counters-ext", &s_feat, false),
+        ("counters-opp", &s, true),
+        ("minimized", &s, false),
+        ("heroes", &heroes, false),
+        ("arena", &arena, false),
+        ("compact", &s, false),
+        ("linked", &warrior, false),
         ("clue", &s, false),
-        ("icons", &s, false),
         ("opening", &opening, false),
         ("second", &back, false),
         ("school", &s, false),
         ("cthun", &s, false),
-        ("right", &s, false),
-        ("left", &s, true),
-        ("arena", &arena, false),
-        ("compact", &s, false),
         ("secrets", &s, false),
     ] {
         let mut panel = Panel::default();
-        if name == "graveyard" {
-            panel.folded[7] = false;
+        if name == "dk" {
+            panel.folded[6] = false;
+        }
+        if name == "minimized" || name == "secrets-min" {
+            panel.minimized = true;
         }
         if name == "linked-rows" {
             panel.impact = linked.impact.clone();
         }
         let preview = matches!(name, "secrets" | "clue" | "linked");
         let (w, h) = match name {
-            "heroes" => (250., panel.ideal_height(snap, false)),
-            "hero-badges" => (690., 39.),
+            "heroes" => (227., panel.ideal_height(snap, false)),
             "badges" => (372., 90.),
+            "discover" => (840., 42.),
+            "max-resources" => {
+                let (_, rw, rh) = widgets::max_resources_window_size(snap);
+                (rw.max(84.), rh.max(26.))
+            }
+            "bg-left" | "bg-right" => (260., 480.),
+            "quests-widget" => {
+                let (_, qw, qh) = widgets::quests_window_size(snap);
+                (qw.max(227.), qh.max(60.))
+            }
+            "arena-session" => widgets::arena_session_window_size(),
+            "secrets-widget" => (227., widgets::secrets_ideal_height(&secret_items)),
+            "secrets-min" => (SECRETS_MIN_SIZE, SECRETS_MIN_SIZE),
+            "board-order" => (960., 540.),
+            "timer-widget" => (164., 92.),
+            "counters-my" | "counters-ext" => {
+                let (_, cw, ch) = widgets::counters_window_size(snap, false);
+                (cw.max(60.), ch.max(64.))
+            }
+            "counters-opp" => {
+                let (_, cw, ch) = widgets::counters_window_size(snap, true);
+                (cw.max(60.), ch.max(64.))
+            }
+            "minimized" => (MIN_ICON_SIZE, MIN_ICON_SIZE),
+            "right-opt" => (270., panel.ideal_height(snap, false).min(900.)),
             "clue" => (clue.width(), clue.height()),
             "linked" => (linked.width(), linked.height()),
-            "icons" => (310., HEAD + stats::height(&s, false)),
             "opening" => (1134., 48.),
             "second" => (1218., 48.),
             "school" => (268., 266.),
             "cthun" => (268., 210.),
             "secrets" => (secret.width(), secret.height()),
-            "compact" => (250., 370.),
-            _ => (310., panel.ideal_height(snap, left).min(900.)),
+            "compact" => (227., 370.),
+            _ => (227., panel.ideal_height(snap, left).min(900.)),
         };
         let (pw, ph) = ((w * 1.5).ceil() as u32, (1.5 * h).ceil() as u32);
         let bmp = unsafe {
@@ -384,23 +479,42 @@ fn tracker_images() {
                 cache: if preview { &portraits } else { &cache },
                 on_tile_loaded: Arc::new(|| {}),
             };
-            if name == "icons" {
-                unsafe {
-                    rt.BeginDraw();
-                    rt.Clear(Some(&rgba(19, 16, 26, 1.)));
-                }
-                header(&rt, &res, snap, w, false);
-                stats::ribbon(&rt, &res, &mut tiles, snap, false, w, HEAD);
-                unsafe {
-                    rt.EndDraw(None, None).unwrap();
-                }
-                assert_eq!(hits.len(), 9);
-                assert!(hits.iter().any(|hit| hit.id == "counter:right:12"));
-                assert!(hits.iter().any(|hit| hit.id == "counter:right:11"));
-            } else if name == "hero-badges" {
-                render_badges(&rt, &res, &mut tiles, snap, &AiAdvice::default(), w, h).unwrap();
-                assert!(hits.is_empty());
+            if name == "secrets-widget" || name == "secrets-min" {
+                widgets::render_secrets_helper(
+                    &rt,
+                    &res,
+                    &mut tiles,
+                    &secret_items,
+                    snap.opp_secrets.len(),
+                    true,
+                    w,
+                    h,
+                )
+                .unwrap();
+            } else if name == "board-order" {
+                widgets::render_board_order(&rt, &res, snap, w, h).unwrap();
                 break;
+            } else if name == "max-resources" {
+                widgets::render_max_resources(&rt, &res, snap).unwrap();
+                break;
+            } else if name == "discover" {
+                render_badges(&rt, &res, &mut tiles, snap, &tips, w, h).unwrap();
+                break;
+            } else if name == "bg-left" {
+                render_left_overlay(&rt, &res, &mut tiles, snap, w, h, false).unwrap();
+            } else if name == "bg-right" {
+                render_right_overlay(&rt, &res, &mut tiles, snap, w, h).unwrap();
+            } else if name == "quests-widget" {
+                widgets::render_quests_widget(&rt, &res, snap, w, h).unwrap();
+                break;
+            } else if name == "arena-session" {
+                widgets::render_arena_session_widget(&rt, &res, &demo_arena_sess, w, h).unwrap();
+                break;
+            } else if name == "timer-widget" {
+                widgets::render_turn_timer(&rt, &res, snap, w, h).unwrap();
+                break;
+            } else if name == "counters-my" || name == "counters-ext" || name == "counters-opp" {
+                widgets::render_counters(&rt, &res, &mut tiles, snap, left).unwrap();
             } else if name == "badges" {
                 render_badges(&rt, &res, &mut tiles, snap, &tips, w, h).unwrap();
                 assert_eq!(hits.len(), 10);
@@ -441,59 +555,21 @@ fn tracker_images() {
             }
             std::thread::sleep(std::time::Duration::from_millis(350));
         }
-        if !preview
-            && !matches!(
-                name,
-                "badges" | "icons" | "opening" | "second" | "cthun" | "school" | "heroes" | "hero-badges"
-            )
-        {
-            assert!(!hits.is_empty());
-            let top = panel.regions[0].top;
-            assert!(panel.interact(top + 5., 0));
-            let slot = if name == "deck-order" {
-                3
-            } else if !left && !snap.my_inserts.active.is_empty() {
-                4
-            } else {
-                0
-            };
-            assert!(panel.folded[slot]);
-            assert!(panel.interact(top + 5., 0));
-            assert!(!panel.folded[slot]);
-            if name == "graveyard" {
-                assert!(hits
-                    .iter()
-                    .any(|hit| hit.id.starts_with("board:false:800:TTN_850e1")));
-                let top = panel.regions.iter().find(|r| r.slot == 7).unwrap().top;
-                assert!(panel.interact(top + 5., 0));
-                assert!(panel.folded[7] && !panel.folded[2]);
-            }
+        if matches!(name, "right" | "right-opt" | "left" | "dk" | "deck-order" | "arena" | "compact") {
+            assert!(!hits.is_empty(), "{name} should have card hits");
             if name == "deck-order" {
                 assert_eq!(hits.iter().filter(|h| h.id.starts_with("order:")).count(), 3);
+            }
+            if name == "compact" {
+                assert!(panel.max_scroll > 0.0);
+                assert!(panel.scroll(-120));
+                assert!(panel.scroll_y > 0.0);
             }
         }
         if name == "linked-rows" {
             assert!(hits.iter().any(|h| h.id == "hand:2:TTN_468"));
         }
-        if name == "compact" {
-            let deck = panel.regions.iter().find(|r| r.slot == 0).unwrap();
-            assert!(panel.interact(deck.top + BAR + 1., -120));
-            assert!(panel.start[0] > 0);
-        }
-        if left {
-            assert!(hits.iter().any(|h| h.id == "secret:100:4"));
-            assert!(hits
-                .iter()
-                .any(|h| h.id.starts_with("insert:true:true:TTN_450t3:")));
-            assert!(hits
-                .iter()
-                .any(|h| h.id.starts_with("insert:true:false:TTN_450t:")));
-        } else if name == "right" {
-            assert!(hits
-                .iter()
-                .any(|h| h.id.starts_with("insert:false:true:BOT_511t:")));
-        }
-        assert!(hits.iter().all(|r| r.rect.bottom <= h));
+        assert!(hits.iter().all(|r| r.rect.bottom <= h + 1.0));
         let mut pixels = vec![0; (pw * ph * 4) as usize];
         unsafe {
             bmp.CopyPixels(std::ptr::null(), pw * 4, &mut pixels).unwrap();

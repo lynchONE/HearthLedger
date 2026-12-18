@@ -28,6 +28,13 @@ pub struct Progress {
     pub automatons: i32,
     pub earthen: i32,
     pub jade: i32,
+    // 第三批扩展计数器指标
+    pub combo_played: i32,
+    pub other_class_played: i32,
+    pub locations_used: i32,
+    pub damage_taken_on_turn: i32,
+    pub has_ceaseless_expanse: bool,
+    pub ceaseless_count: i32,
     #[serde(skip)]
     turn: Option<i32>,
     #[serde(skip)]
@@ -51,9 +58,13 @@ impl Progress {
             "AMOUNT_HEALED_THIS_GAME" => self.healed = v,
             "OVERLOAD_THIS_GAME" => self.overload_total = v,
             "NUM_CARDS_DRAWN_THIS_TURN" => {
-                self.drawn += (v - self.draw_counter).max(0);
+                let diff = (v - self.draw_counter).max(0);
+                self.drawn += diff;
+                self.ceaseless_count += diff;
                 self.draw_counter = v;
             }
+            "NUM_LOCATIONS_USED_THIS_GAME" => self.locations_used = v,
+            "DAMAGE_TAKEN_ON_YOUR_TURN" => self.damage_taken_on_turn = v,
             _ => {}
         }
     }
@@ -70,6 +81,10 @@ impl Progress {
     }
 
     pub fn played(&mut self, e: &Entity, data: Option<&Card>, kind: &str) {
+        self.ceaseless_count += 1;
+        if data.is_some_and(|c| c.has_mechanic("COMBO")) {
+            self.combo_played += 1;
+        }
         if kind == "MINION" {
             if tribe(e, data, "ELEMENTAL") {
                 self.elementals += 1;
@@ -103,6 +118,7 @@ impl Progress {
     }
 
     pub fn died(&mut self, e: &Entity) {
+        self.ceaseless_count += 1;
         match super::base(&e.card_id) {
             "SW_075" => self.boars += 1,
             "REV_845" => self.skeletons += 1,
@@ -164,6 +180,8 @@ impl Progress {
             [("自动机召唤", self.automatons), ("土灵召唤", self.earthen)],
             [("蹦蹦兔打出", self.bunnies), ("触须打出", self.tendrils)],
             [("圣契打出", self.librams), ("圣物打出", self.relics)],
+            [("连击打出", self.combo_played), ("他职业牌", self.other_class_played)],
+            [("地标使用", self.locations_used), ("回合自残", self.damage_taken_on_turn)],
         ] {
             let line = pair
                 .into_iter()

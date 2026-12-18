@@ -12,10 +12,10 @@ pub(super) fn draw(
     w: f32,
     h: f32,
 ) {
-    let gold = rgba(252, 207, 126, 1.);
-    let cream = rgba(252, 237, 213, 1.);
-    let mint = rgba(126, 233, 201, 1.);
-    let muted = rgba(193, 175, 164, 1.);
+    let gold = theme::c1();
+    let cream = theme::rgb(theme::CARD_NAME_HEX, 1.0);
+    let mint = rgba(0x48, 0xff, 0xe7, 1.0);
+    let muted = theme::c2();
     let compact = w < 300.;
     let count = impact
         .groups
@@ -34,7 +34,7 @@ pub(super) fn draw(
         29.,
         cream,
     );
-    draw_gold_divider(rt, x, top + 38., x + w);
+    theme::draw_line(rt, (x, top + 38.), (x + w, top + 38.), 1.0, theme::c3());
     let lines = impact.lines();
     let step = (h - 78.) / PAGE as f32;
     let mut index = 0;
@@ -84,8 +84,8 @@ pub(super) fn draw(
             } else {
                 label.into()
             };
-            fill_round_rect(rt, x, y + 1., w, step - 2., 4., rgba(49, 39, 45, 1.));
-            fill_round_rect(rt, x, y + 1., 3., step - 2., 1., col);
+            theme::fill_rect(rt, x, y + 1., w, step - 2., theme::c6());
+            theme::fill_rect(rt, x, y + 1., 3., step - 2., col);
             draw_text(rt, &res.font_small, &area, x + 9., y, 53., step, col);
             let mut name_x = x + 60.;
             if !compact {
@@ -143,6 +143,6 @@ pub(super) fn draw(
         (_, n) if n > 0 => format!("牌库另有 {n} 张未识别"),
         _ => "按当前局面筛选 · 数字为从左到右的位置".into(),
     };
-    draw_gold_divider(rt, x, top + h - 32., x + w);
+    theme::draw_line(rt, (x, top + h - 32.), (x + w, top + h - 32.), 1.0, theme::c3());
     draw_text(rt, &res.font_small, &footer, x, top + h - 30., w, 26., muted);
 }

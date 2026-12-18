@@ -30,9 +30,14 @@ impl PowerParser {
     /// 逐行解析 Power.log（只解析 GameState.DebugPrintPower / DebugPrintGame，彻底避免 PowerTaskList 重复计数）
     pub fn parse_line(&mut self, line: &str, tracker: &mut GameTracker, db: &CardDb) -> bool {
         // 玩家点击确认后可能还要等对手换牌，这时 STEP 仍是 BEGIN_MULLIGAN。
-        if line.contains("GameState.SendChoices() - id=") && line.contains("ChoiceType=MULLIGAN") {
-            tracker.mulligan_submitted = true;
-            return true;
+        if line.contains("GameState.SendChoices() - id=") {
+            if line.contains("ChoiceType=MULLIGAN") {
+                tracker.mulligan_submitted = true;
+                return true;
+            }
+            if line.contains("ChoiceType=GENERAL") {
+                return tracker.deck_order.clear_discover();
+            }
         }
         if let Some(idx) = line.find("GameState.DebugPrintGame() - ") {
             let payload = line[idx + "GameState.DebugPrintGame() - ".len()..].trim();
@@ -96,8 +101,13 @@ impl PowerParser {
         }
 
         if payload.ends_with("tag=STEP value=MAIN_READY") && tracker.timing.ready_turn != Some(tracker.turn) {
-            tracker.timing.ready_turn = Some(tracker.turn);
-            tracker.timing.turn = Some(crate::match_info::log_instant(line));
+            let is_mine = tracker
+                .players
+                .get(&tracker.local_player_id)
+                .is_some_and(|p| p.current_player);
+            tracker
+                .timing
+                .on_turn_ready(tracker.turn, crate::match_info::log_instant(line), is_mine);
         }
         if let Some(player) = payload.strip_prefix("SHUFFLE_DECK PlayerID=") {
             if let Some(pid @ (1 | 2)) = player.split_whitespace().next().and_then(|v| v.parse().ok()) {
@@ -179,6 +189,10 @@ impl PowerParser {
                     e.cost = 0;
                     e.attack = 0;
                     e.health = 0;
+                    e.has_base_stats = false;
+                    e.base_cost = 0;
+                    e.base_attack = 0;
+                    e.base_health = 0;
                     e.enrich_from_db(db);
                     self.current_target = ParseTarget::Entity(eid);
                     return true;
@@ -657,6 +671,11 @@ fn apply_player_tag(pid: i32, tag: &str, val: &str, tracker: &mut GameTracker) {
                 meta.resources = v;
             }
         }
+        "MAXRESOURCES" => {
+            if let Ok(v) = val.parse::<i32>() {
+                meta.max_resources = v;
+            }
+        }
         "RESOURCES_USED" => {
             if let Ok(v) = val.parse::<i32>() {
                 let before = meta.available();
@@ -767,6 +786,9 @@ fn apply_entity_tag(eid: i32, tag: &str, val: &str, tracker: &mut GameTracker, d
                 ent.controller = v;
                 if ent.zone == "DECK" && opening && ent.trace.original_owner == 0 && !ent.trace.generated {
                     ent.trace.original_owner = v;
+                }
+                if ent.trace.original_owner > 0 && v > 0 && ent.trace.original_owner != v {
+                    ent.stolen = true;
                 }
             }
         }
@@ -960,6 +982,12 @@ fn apply_entity_tag(eid: i32, tag: &str, val: &str, tracker: &mut GameTracker, d
         }
         "COPIED_FROM_ENTITY_ID" => ent.trace.copy = val.parse().unwrap_or_default(),
         "LAST_AFFECTED_BY" => ent.trace.affected = val.parse().unwrap_or_default(),
+        "COUNTERED" => {
+            ent.countered = val != "0";
+            if ent.countered {
+                tracker.opponent.mark_countered(eid);
+            }
+        }
         "FORGED" => ent.trace.forged = val != "0",
         "CREATOR" | "DISPLAYED_CREATOR" => {
             if let Ok(v) = val.parse::<i32>() {
@@ -972,7 +1000,15 @@ fn apply_entity_tag(eid: i32, tag: &str, val: &str, tracker: &mut GameTracker, d
         _ => {}
     }
 
-    if matches!(tag, "ZONE" | "CONTROLLER" | "CARDTYPE" | "CARDRACE") {
+    if matches!(tag, "ZONE" | "CONTROLLER" | "CARDTYPE" | "CARDRACE" | "CLASS") {
+        if ent.card_type == "HERO" && !ent.card_class.is_empty() && matches!(ent.controller, 1 | 2) {
+            tracker
+                .counts
+                .entry(ent.controller)
+                .or_default()
+                .hero_class
+                .clone_from(&ent.card_class);
+        }
         count_summon(ent, &mut tracker.counts, db);
     }
     if ent.zone == "HAND" {

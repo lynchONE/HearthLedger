@@ -12,6 +12,8 @@ pub struct DecodedTile {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
+    /// 16×4 低分辨率降采样模糊暗化条（复刻 Firestone 新版卡条左侧的模糊延展底色）
+    pub blur_bgra: Option<Vec<u8>>,
 }
 
 /// 轻量异步官方炉石卡牌原画缩略条缓存器（磁盘缓存 data/official/tiles + 内存按需解码，不阻塞 UI）
@@ -157,12 +159,19 @@ impl TileCache {
             if bytes.len() < 128 {
                 return Err("卡面图像体积异常".to_string());
             }
-            let decoded = decode_to_premul_bgra(&bytes)?;
+            let mut decoded = decode_to_premul_bgra(&bytes)?;
+            if !self.full {
+                decoded.blur_bgra = Some(build_blur_strip(decoded.width, decoded.height, &decoded.bgra));
+            }
             let _ = fs::write(&file_path, &bytes);
             return Ok(decoded);
         };
 
-        decode_to_premul_bgra(&image_bytes)
+        let mut decoded = decode_to_premul_bgra(&image_bytes)?;
+        if !self.full {
+            decoded.blur_bgra = Some(build_blur_strip(decoded.width, decoded.height, &decoded.bgra));
+        }
+        Ok(decoded)
     }
 }
 
@@ -176,14 +185,18 @@ fn decode_to_premul_bgra(bytes: &[u8]) -> Result<DecodedTile, String> {
         if info.pixel_format != jpeg_decoder::PixelFormat::RGB24 {
             return Err("不支持的 JPEG 色彩格式".into());
         }
-        let bgra = rgb
+        let bgra: Vec<u8> = rgb
             .chunks_exact(3)
             .flat_map(|p| [p[2], p[1], p[0], 255])
             .collect();
+        if is_magenta_placeholder(&bgra) {
+            return Err("卡图为官方洋红占位图，已跳过".into());
+        }
         return Ok(DecodedTile {
             width: info.width.into(),
             height: info.height.into(),
             bgra,
+            blur_bgra: None,
         });
     }
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
@@ -238,11 +251,83 @@ fn decode_to_premul_bgra(bytes: &[u8]) -> Result<DecodedTile, String> {
         _ => return Err("不支持的 PNG 色彩格式".to_string()),
     }
 
+    if is_magenta_placeholder(&bgra) {
+        return Err("卡图为官方洋红占位图，已跳过".into());
+    }
     Ok(DecodedTile {
         width: info.width,
         height: info.height,
         bgra,
+        blur_bgra: None,
     })
+}
+
+/// 过滤官方缺失纹理（如部分英雄技能的纯洋红 #FF00FF 占位图）
+fn is_magenta_placeholder(bgra: &[u8]) -> bool {
+    let px = bgra.len() / 4;
+    if px == 0 {
+        return true;
+    }
+    let step = (px / 48).max(1);
+    let mut checked = 0usize;
+    let mut magenta = 0usize;
+    for i in (0..px).step_by(step) {
+        let b = bgra[i * 4];
+        let g = bgra[i * 4 + 1];
+        let r = bgra[i * 4 + 2];
+        let a = bgra[i * 4 + 3];
+        if a > 200 {
+            checked += 1;
+            if r >= 235 && b >= 235 && g <= 25 {
+                magenta += 1;
+            }
+        }
+    }
+    checked >= 8 && magenta * 100 / checked >= 90
+}
+
+pub const BLUR_W: u32 = 16;
+pub const BLUR_H: u32 = 4;
+
+/// 生成 16×4 降采样并压暗至 0.58 亮度的预处理条，配合双线性缩放模拟 CSS filter: blur(8px) brightness(0.6)
+fn build_blur_strip(w: u32, h: u32, bgra: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; (BLUR_W * BLUR_H * 4) as usize];
+    if w == 0 || h == 0 || bgra.len() < (w * h * 4) as usize {
+        return out;
+    }
+    let bw = BLUR_W as usize;
+    let bh = BLUR_H as usize;
+    for by in 0..bh {
+        let y0 = (by * h as usize) / bh;
+        let y1 = (((by + 1) * h as usize) / bh).max(y0 + 1).min(h as usize);
+        for bx in 0..bw {
+            let x0 = (bx * w as usize) / bw;
+            let x1 = (((bx + 1) * w as usize) / bw).max(x0 + 1).min(w as usize);
+            let (mut sb, mut sg, mut sr, mut cnt) = (0u64, 0u64, 0u64, 0u64);
+            for y in y0..y1 {
+                let row = y * w as usize;
+                for x in x0..x1 {
+                    let idx = (row + x) * 4;
+                    sb += bgra[idx] as u64;
+                    sg += bgra[idx + 1] as u64;
+                    sr += bgra[idx + 2] as u64;
+                    cnt += 1;
+                }
+            }
+            if cnt > 0 {
+                let dst = (by * bw + bx) * 4;
+                // 与 Firestone #101530 轻微融合并压暗，确保 #ffe3ba 卡名清晰可读
+                let b = ((sb / cnt) * 52 + 48 * 48) / 100;
+                let g = ((sg / cnt) * 52 + 21 * 48) / 100;
+                let r = ((sr / cnt) * 52 + 16 * 48) / 100;
+                out[dst] = b.min(255) as u8;
+                out[dst + 1] = g.min(255) as u8;
+                out[dst + 2] = r.min(255) as u8;
+                out[dst + 3] = 255;
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

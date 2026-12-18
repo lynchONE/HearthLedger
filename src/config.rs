@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -20,7 +21,7 @@ pub struct OverlayConfig {
     pub show_mulligan: bool,
     #[serde(default = "default_enabled")]
     pub opponent_badges: bool,
-    #[serde(default = "default_enabled")]
+    #[serde(default)]
     pub opponent_forecast: bool,
     #[serde(default)]
     pub underground_stats: bool,
@@ -44,6 +45,66 @@ pub struct OverlayConfig {
     /// 用户自定义界面缩放倍率（1.0 = 按屏幕分辨率与 DPI 自动适配，范围 0.8 ~ 1.6）
     #[serde(default = "default_ui_scale")]
     pub ui_scale: f32,
+    /// 直播捕获隐藏（SetWindowDisplayAffinity WDA_EXCLUDEFROMCAPTURE，OBS 录屏自动隐藏）
+    #[serde(default)]
+    pub hide_from_capture: bool,
+    /// 好友列表左下角避让（预留 6vh 底部安全边距，支持 Ctrl+Shift+F 快速暂避对手栏）
+    #[serde(default = "default_enabled")]
+    pub avoid_friends_list: bool,
+    /// 悬停游戏内底部手牌时同步高亮右侧记牌器关联牌（基于客户区扇形几何映射，不读内存）
+    #[serde(default = "default_enabled")]
+    pub board_hand_hover: bool,
+    /// 持久化各独立浮窗相对默认锚点的拖动偏移（物理像素）
+    #[serde(default)]
+    pub widget_offsets: BTreeMap<String, [i32; 2]>,
+    /// 持久化左右记牌器各分区的折叠状态
+    #[serde(default = "default_folded")]
+    pub left_folded: [bool; 8],
+    #[serde(default = "default_folded")]
+    pub right_folded: [bool; 8],
+    /// 各独立浮窗缩放倍率乘数（key: right/left/secrets/counters/timer/opp_hand，范围 0.6 ~ 1.5）
+    #[serde(default)]
+    pub widget_scales: BTreeMap<String, f32>,
+    /// 各独立浮窗不透明度覆盖（范围 0.4 ~ 1.0，未设置时沿用全局 opacity）
+    #[serde(default)]
+    pub widget_opacities: BTreeMap<String, f32>,
+    /// 锁定所有浮窗位置（禁止拖拽标题栏/圆标，防止误操作）
+    #[serde(default)]
+    pub lock_widgets: bool,
+    /// 主控面板主题（"tavern" 炉石暗金 / "firestone" 深蓝冰蓝）
+    #[serde(default = "default_dashboard_theme")]
+    pub dashboard_theme: String,
+    /// 是否显示独立任务进度浮窗（默认关闭）
+    #[serde(default)]
+    pub show_quests_widget: bool,
+    /// 是否在竞技场选牌/实战显示本轮战绩浮窗
+    #[serde(default = "default_enabled")]
+    pub show_arena_session_widget: bool,
+}
+
+fn default_dashboard_theme() -> String {
+    "tavern".to_string()
+}
+
+impl OverlayConfig {
+    pub fn scale_for(&self, key: &str, base: f32) -> f32 {
+        let mult = self.widget_scales.get(key).copied().unwrap_or(1.0).clamp(0.6, 1.5);
+        (base * mult).clamp(0.75, 2.8)
+    }
+
+    pub fn opacity_for(&self, key: &str) -> f32 {
+        self.widget_opacities
+            .get(key)
+            .copied()
+            .unwrap_or(self.opacity)
+            .clamp(0.4, 1.0)
+    }
+}
+
+fn default_folded() -> [bool; 8] {
+    let mut f = [false; 8];
+    f[6] = true; // 可选墓地区默认折叠
+    f
 }
 
 fn default_enabled() -> bool {
@@ -118,17 +179,29 @@ impl AppConfig {
                 auto_arena: true,
                 show_mulligan: true,
                 opponent_badges: true,
-                opponent_forecast: true,
+                opponent_forecast: false,
                 underground_stats: false,
                 auto_dock: true,
-                opacity: 0.94,
+                opacity: 1.0,
                 click_through: false,
                 show_left: true,
                 show_right: true,
                 show_draft_scores: true,
-                left_width: 310,
-                right_width: 310,
+                left_width: 227,
+                right_width: 227,
                 ui_scale: 1.0,
+                hide_from_capture: false,
+                avoid_friends_list: true,
+                board_hand_hover: true,
+                widget_offsets: BTreeMap::new(),
+                left_folded: default_folded(),
+                right_folded: default_folded(),
+                widget_scales: BTreeMap::new(),
+                widget_opacities: BTreeMap::new(),
+                lock_widgets: false,
+                dashboard_theme: default_dashboard_theme(),
+                show_quests_widget: false,
+                show_arena_session_widget: true,
             },
             llm: LlmConfig {
                 enabled: false,
@@ -180,8 +253,8 @@ impl AppConfig {
             self.data_dir = fallback_data_dir.to_string();
         }
         self.overlay.opacity = self.overlay.opacity.clamp(0.45, 1.0);
-        self.overlay.left_width = self.overlay.left_width.clamp(250, 460);
-        self.overlay.right_width = self.overlay.right_width.clamp(250, 460);
+        self.overlay.left_width = self.overlay.left_width.clamp(200, 440);
+        self.overlay.right_width = self.overlay.right_width.clamp(200, 440);
         if self.overlay.ui_scale <= 0.1 {
             self.overlay.ui_scale = 1.0;
         }

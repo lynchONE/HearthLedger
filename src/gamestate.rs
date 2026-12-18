@@ -80,11 +80,30 @@ pub struct Entity {
     pub deck: crate::deck_events::Trace,
     pub drawn_turn: i32,
     pub text: String,
+    #[serde(skip)]
+    pub has_base_stats: bool,
+    #[serde(skip)]
+    pub base_cost: i32,
+    #[serde(skip)]
+    pub base_attack: i32,
+    #[serde(skip)]
+    pub base_health: i32,
+    #[serde(skip)]
+    pub countered: bool,
+    #[serde(skip)]
+    pub stolen: bool,
 }
 
 impl Entity {
     pub fn is_coin(&self) -> bool {
         self.card_id == "GAME_005" || self.card_id.starts_with("GAME_005_") || self.name == "幸运币"
+    }
+
+    pub fn is_stolen(&self) -> bool {
+        self.stolen
+            || (self.trace.original_owner > 0
+                && self.controller > 0
+                && self.trace.original_owner != self.controller)
     }
 
     pub fn remaining_health(&self) -> i32 {
@@ -98,6 +117,14 @@ impl Entity {
         }
         if let Some(c) = db.get_by_id(&self.card_id) {
             self.name = c.name.clone();
+            self.has_base_stats = true;
+            self.base_cost = c.cost;
+            self.base_attack = c.attack;
+            self.base_health = if c.card_type == "WEAPON" && c.health == 0 {
+                c.durability
+            } else {
+                c.health
+            };
             if self.card_type.is_empty() {
                 self.card_type = c.card_type.clone();
             }
@@ -166,10 +193,69 @@ pub struct DeckCardView {
     pub total: i32,
     pub draw_prob_pct: f32,
     pub created: bool,
+    #[serde(default)]
+    pub base_cost: i32,
+    #[serde(default)]
+    pub stat_delta: String,
+    #[serde(default)]
+    pub stolen: bool,
+    #[serde(default)]
+    pub countered: bool,
+    #[serde(default)]
+    pub art_override: String,
+    #[serde(default)]
+    pub source_name: String,
+    #[serde(default)]
+    pub discover_note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_card: Option<Box<DeckCardView>>,
+}
+
+impl Default for DeckCardView {
+    fn default() -> Self {
+        Self {
+            card_id: String::new(),
+            name: String::new(),
+            cost: 0,
+            rarity: String::new(),
+            card_type: String::new(),
+            remaining: 0,
+            total: 0,
+            draw_prob_pct: 0.0,
+            created: false,
+            base_cost: -1,
+            stat_delta: String::new(),
+            stolen: false,
+            countered: false,
+            art_override: String::new(),
+            source_name: String::new(),
+            discover_note: String::new(),
+            sub_card: None,
+        }
+    }
 }
 
 impl From<&Entity> for DeckCardView {
     fn from(e: &Entity) -> Self {
+        let stat_delta = if e.has_base_stats
+            && matches!(e.card_type.as_str(), "MINION" | "WEAPON")
+            && e.zone == "HAND"
+        {
+            let cur_h = if e.card_type == "WEAPON" && e.health == 0 {
+                e.durability
+            } else {
+                e.health
+            };
+            let da = e.attack - e.base_attack;
+            let dh = cur_h - e.base_health;
+            if da != 0 || dh != 0 {
+                format!("({:+}/{:+})", da, dh)
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
         Self {
             card_id: e.card_id.clone(),
             name: if !e.name.is_empty() {
@@ -186,6 +272,14 @@ impl From<&Entity> for DeckCardView {
             total: 1,
             draw_prob_pct: 0.,
             created: e.created_by > 0,
+            base_cost: if e.has_base_stats { e.base_cost } else { -1 },
+            stat_delta,
+            stolen: e.is_stolen(),
+            countered: e.countered,
+            art_override: String::new(),
+            source_name: String::new(),
+            discover_note: String::new(),
+            sub_card: None,
         }
     }
 }
@@ -202,6 +296,10 @@ pub struct OpponentHandCard {
     pub known_id: String,
     pub clue: crate::opponent::Clue,
     pub cost: i32,
+    #[serde(default)]
+    pub drawn_by_effect: bool,
+    #[serde(default)]
+    pub seq_index: u8,
 }
 
 /// 敌方活跃奥秘及排除后剩余候选名单
@@ -327,11 +425,13 @@ pub struct GameSnapshot {
     pub my_class: String,
     pub my_class_cn: String,
     pub my_hero_hp: i32,
+    pub my_hero_max_hp: i32,
     pub my_hero_armor: i32,
     pub my_hero_atk: i32,
     pub my_weapon: Option<Entity>,
     pub my_mana: i32,
     pub my_max_mana: i32,
+    pub my_max_mana_cap: i32,
     pub my_hero_power_name: String,
     pub my_hero_power_cost: i32,
     pub my_hero_power_used: bool,
@@ -340,10 +440,12 @@ pub struct GameSnapshot {
     pub opp_class: String,
     pub opp_class_cn: String,
     pub opp_hero_hp: i32,
+    pub opp_hero_max_hp: i32,
     pub opp_hero_armor: i32,
     pub opp_hero_atk: i32,
     pub opp_mana: i32,
     pub opp_max_mana: i32,
+    pub opp_max_mana_cap: i32,
 
     pub my_hand: Vec<Entity>,
     pub my_board: Vec<Entity>,
@@ -351,8 +453,15 @@ pub struct GameSnapshot {
     pub opp_hand: Vec<OpponentHandCard>,
 
     pub my_deck_name: String,
+    pub my_deck_code: String,
     pub my_deck_remaining: Vec<DeckCardView>,
     pub deck_order: Vec<crate::deck_order::Positioned>,
+    #[serde(default)]
+    pub current_choices: Vec<DeckCardView>,
+    #[serde(default)]
+    pub deck_wr: (u32, u32),
+    #[serde(default)]
+    pub matchup_wr: (u32, u32),
     pub my_inserts: crate::deck_events::Report,
     pub opp_inserts: crate::deck_events::Report,
     pub my_deck_count: i32,
@@ -429,6 +538,18 @@ impl GameSnapshot {
     pub fn unidentified_deck_count(&self) -> i32 {
         (self.my_deck_count - self.my_deck_remaining.iter().map(|c| c.remaining).sum::<i32>()).max(0)
     }
+
+    pub fn discover_count(&self) -> usize {
+        if self.in_match()
+            && !self.is_mulligan
+            && (2..=4).contains(&self.current_choices.len())
+            && self.table.options.show_discover_overlay
+        {
+            self.current_choices.len()
+        } else {
+            0
+        }
+    }
 }
 
 impl Default for GameSnapshot {
@@ -448,11 +569,13 @@ impl Default for GameSnapshot {
             my_class: String::new(),
             my_class_cn: "未知职业".to_string(),
             my_hero_hp: 30,
+            my_hero_max_hp: 30,
             my_hero_armor: 0,
             my_hero_atk: 0,
             my_weapon: None,
             my_mana: 0,
             my_max_mana: 0,
+            my_max_mana_cap: 10,
             my_hero_power_name: String::new(),
             my_hero_power_cost: 2,
             my_hero_power_used: false,
@@ -460,17 +583,23 @@ impl Default for GameSnapshot {
             opp_class: String::new(),
             opp_class_cn: "未知职业".to_string(),
             opp_hero_hp: 30,
+            opp_hero_max_hp: 30,
             opp_hero_armor: 0,
             opp_hero_atk: 0,
             opp_mana: 0,
             opp_max_mana: 0,
+            opp_max_mana_cap: 10,
             my_hand: Vec::new(),
             my_board: Vec::new(),
             opp_board: Vec::new(),
             opp_hand: Vec::new(),
             my_deck_name: String::new(),
+            my_deck_code: String::new(),
             my_deck_remaining: Vec::new(),
             deck_order: Vec::new(),
+            current_choices: Vec::new(),
+            deck_wr: (0, 0),
+            matchup_wr: (0, 0),
             my_inserts: Default::default(),
             opp_inserts: Default::default(),
             my_deck_count: 0,
@@ -506,6 +635,7 @@ pub struct PlayerMeta {
     pub name: String,
     pub hero_entity_id: i32,
     pub resources: i32,
+    pub max_resources: i32,
     pub resources_used: i32,
     pub temp_resources: i32,
     pub current_player: bool,
@@ -546,6 +676,7 @@ pub struct GameTracker {
 
     /// 用户主动粘贴或由竞技场选牌同步的基准完整牌库（CardID -> 初始张数）
     pub imported_deck_name: String,
+    pub imported_deck_code: String,
     pub imported_deck_cards: HashMap<String, u32>,
 
     /// 记录对手每个奥秘对应的可能列表
@@ -566,6 +697,7 @@ pub struct GameTracker {
     pub quests: Vec<QuestItem>,
     pub quests_dirty: bool,
     pub game_finished_recorded: bool,
+    pub pending_match_records: Vec<crate::history::MatchRecord>,
 
     pub log_status: String,
 }
@@ -599,6 +731,7 @@ impl GameTracker {
             player_by_name: HashMap::new(),
             entities: HashMap::new(),
             imported_deck_name: String::new(),
+            imported_deck_code: String::new(),
             imported_deck_cards: HashMap::new(),
             secret_candidates: HashMap::new(),
             bg_opponents: HashMap::new(),
@@ -609,6 +742,7 @@ impl GameTracker {
             quests,
             quests_dirty: false,
             game_finished_recorded: false,
+            pending_match_records: Vec::new(),
             log_status: "日志监听已就绪，等待进入炉石对局".to_string(),
         }
     }
@@ -648,6 +782,7 @@ impl GameTracker {
     pub fn apply_imported_deck(&mut self, deck: &DecodedDeck) {
         self.match_deck = None;
         self.imported_deck_name = deck.name.clone();
+        self.imported_deck_code = deck.code.clone();
         self.imported_deck_cards.clear();
         for entry in &deck.cards {
             *self.imported_deck_cards.entry(entry.card.id.clone()).or_insert(0) += entry.count;
@@ -833,6 +968,41 @@ impl GameTracker {
         }
         self.game_finished_recorded = true;
         let my_class = self.local_hero_class();
+        if matches!(self.mode, GameMode::Constructed | GameMode::ArenaMatch) && !my_class.is_empty() {
+            let opp_id = if self.local_player_id == 1 { 2 } else { 1 };
+            let opp_class = self
+                .players
+                .get(&opp_id)
+                .and_then(|p| self.entities.get(&p.hero_entity_id))
+                .map(|h| h.card_class.clone())
+                .unwrap_or_default();
+            let (deck_name, deck_code) = if self.mode == GameMode::ArenaMatch {
+                (format!("竞技场 · {}", self.arena_draft.hero_name), String::new())
+            } else if let Some(d) = &self.match_deck {
+                (d.name.clone(), d.code.clone())
+            } else {
+                (self.imported_deck_name.clone(), self.imported_deck_code.clone())
+            };
+            let duration_secs = self
+                .timing
+                .game
+                .map(|t| t.elapsed().as_secs())
+                .unwrap_or(0);
+            self.pending_match_records.push(crate::history::MatchRecord {
+                timestamp: Local::now().timestamp(),
+                mode: if self.timing.game_type.is_empty() {
+                    format!("{:?}", self.mode)
+                } else {
+                    self.timing.game_type.clone()
+                },
+                my_class: my_class.clone(),
+                opp_class,
+                deck_name,
+                deck_code,
+                won,
+                duration_secs,
+            });
+        }
         for q in &mut self.quests {
             if q.completed {
                 continue;
@@ -981,6 +1151,7 @@ impl GameTracker {
             log_status: self.log_status.clone(),
             updated_at: Local::now().format("%H:%M:%S").to_string(),
             my_deck_name: self.imported_deck_name.clone(),
+            my_deck_code: self.imported_deck_code.clone(),
             bg_current_opponent: self.bg_current_opponent_name.clone(),
             ..Default::default()
         };
@@ -996,6 +1167,7 @@ impl GameTracker {
             }
             snap.is_my_turn = p.current_player;
             snap.my_max_mana = p.resources;
+            snap.my_max_mana_cap = (if p.max_resources > 0 { p.max_resources } else { 10 }).max(p.resources);
             snap.my_mana = p.available();
             snap.bg_tier = p.tech_level.max(1);
             snap.bg_gold = snap.my_mana;
@@ -1004,6 +1176,9 @@ impl GameTracker {
                 snap.my_class = hero.card_class.clone();
                 snap.my_class_cn = class_cn(&hero.card_class).to_string();
                 snap.my_hero_hp = hero.remaining_health();
+                if hero.health > 0 {
+                    snap.my_hero_max_hp = hero.health;
+                }
                 snap.my_hero_armor = hero.armor;
                 snap.my_hero_atk = hero.attack;
             }
@@ -1013,11 +1188,15 @@ impl GameTracker {
                 snap.opp_name = p.name.clone();
             }
             snap.opp_max_mana = p.resources;
+            snap.opp_max_mana_cap = (if p.max_resources > 0 { p.max_resources } else { 10 }).max(p.resources);
             snap.opp_mana = p.available();
             if let Some(hero) = self.entities.get(&p.hero_entity_id) {
                 snap.opp_class = hero.card_class.clone();
                 snap.opp_class_cn = class_cn(&hero.card_class).to_string();
                 snap.opp_hero_hp = hero.remaining_health();
+                if hero.health > 0 {
+                    snap.opp_hero_max_hp = hero.health;
+                }
                 snap.opp_hero_armor = hero.armor;
                 snap.opp_hero_atk = hero.attack;
             }
@@ -1131,6 +1310,28 @@ impl GameTracker {
         snap.my_stats.board(&snap.my_board);
         snap.opp_stats.board(&snap.opp_board);
         snap.opp_hand.sort_by_key(|e| (e.zone_pos, e.entity_id));
+        // 若对手手牌中存在多张来自同一 created_by 实体的衍生牌，按实体号顺序标 1/2/3...
+        {
+            let mut groups: HashMap<i32, Vec<usize>> = HashMap::new();
+            for (idx, h) in snap.opp_hand.iter().enumerate() {
+                let creator = self
+                    .entities
+                    .get(&h.entity_id)
+                    .map(|e| e.created_by)
+                    .unwrap_or(0);
+                if creator > 0 {
+                    groups.entry(creator).or_default().push(idx);
+                }
+            }
+            for mut indices in groups.into_values() {
+                if indices.len() >= 2 {
+                    indices.sort_by_key(|&i| snap.opp_hand[i].entity_id);
+                    for (seq, i) in indices.into_iter().enumerate() {
+                        snap.opp_hand[i].seq_index = (seq + 1).min(9) as u8;
+                    }
+                }
+            }
+        }
         snap.bg_shop.sort_by_key(|e| e.zone_pos);
         snap.my_deck_count = my_deck_entities_total;
         snap.opp_deck_count = opp_deck_entities_total;
@@ -1155,6 +1356,7 @@ impl GameTracker {
             .filter(|_| self.mode == GameMode::Constructed && !self.is_demo)
         {
             snap.my_deck_name.clone_from(&deck.name);
+            snap.my_deck_code.clone_from(&deck.code);
             for entry in &deck.cards {
                 *match_cards.entry(entry.card.id.clone()).or_insert(0) += entry.count;
             }
@@ -1229,6 +1431,7 @@ impl GameTracker {
                         0.0
                     },
                     created,
+                    ..Default::default()
                 });
             }
         } else {
@@ -1252,6 +1455,7 @@ impl GameTracker {
                     total: rem,
                     draw_prob_pct: (rem as f32 / denom) * 100.0,
                     created: generated_in_deck.get(cid).copied().unwrap_or(0) == rem,
+                    ..Default::default()
                 });
             }
         }
@@ -1272,7 +1476,7 @@ impl GameTracker {
         snap.my_deck_remaining = deck_views;
         self.deck_order.populate(self, &mut snap);
         self.deck_events.populate(self, &mut snap, db);
-        self.populate_table(&mut snap);
+        self.populate_table(&mut snap, db);
 
         // 墓地按当前实体归属聚合，离开墓地后随下一次快照移除。
         for ((ours, id, generated), n) in graves {
@@ -1359,6 +1563,7 @@ impl GameTracker {
                     total: cnt,
                     draw_prob_pct: (cnt as f32 / total_n) * 100.0,
                     created: false,
+                    ..Default::default()
                 })
                 .collect();
             arena_views.sort_by(|a, b| a.cost.cmp(&b.cost).then_with(|| a.name.cmp(&b.name)));

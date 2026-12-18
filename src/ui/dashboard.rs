@@ -25,6 +25,7 @@ const DASHBOARD_CLASS: &str = "HearthLedgerModernWebView2DashboardClass";
 struct DashInner {
     hwnd: HWND,
     controller: Option<ICoreWebView2Controller>,
+    base_url: String,
     url: String,
     cache_dir: PathBuf,
 }
@@ -67,14 +68,41 @@ impl DashboardManager {
     }
 
     pub fn new(api_port: u16, data_dir: &str) -> Self {
+        let base_url = format!("http://127.0.0.1:{}/", api_port);
         Self {
             inner: Rc::new(RefCell::new(DashInner {
                 hwnd: HWND::default(),
                 controller: None,
-                url: format!("http://127.0.0.1:{}/", api_port),
+                url: base_url.clone(),
+                base_url,
                 cache_dir: PathBuf::from(data_dir).join("webview2_cache"),
             })),
         }
+    }
+
+    pub fn open_tab(&self, tab: &str) {
+        let target = {
+            let mut inner = self.inner.borrow_mut();
+            let u = format!("{}#{}", inner.base_url, tab);
+            inner.url.clone_from(&u);
+            u
+        };
+        let existing_hwnd = self.inner.borrow().hwnd;
+        if !existing_hwnd.0.is_null() {
+            unsafe {
+                let _ = ShowWindow(existing_hwnd, SW_SHOW);
+                if let Some(controller) = &self.inner.borrow().controller {
+                    let _ = controller.SetIsVisible(true);
+                    if let Ok(wv) = controller.CoreWebView2() {
+                        let url_w = to_wide_null(&target);
+                        let _ = wv.Navigate(as_pcwstr(&url_w));
+                    }
+                }
+                let _ = SetForegroundWindow(existing_hwnd);
+            }
+            return;
+        }
+        self.open();
     }
 
     pub fn open(&self) {

@@ -88,13 +88,14 @@ fn player_effects_follow_the_target_only_while_in_play() {
             "TAG_CHANGE Entity=93 tag=ZONE value=PLAY",
         ],
     );
-    let s = tr.snapshot(&db);
+    let mut s = tr.snapshot(&db);
+    s.table.options.board = true;
     assert_eq!(s.field(true).len(), 1);
     assert_eq!(s.field(true)[0].stat, "本局");
     assert!(s.field(false).is_empty());
     send(&mut tr, &["TAG_CHANGE Entity=93 tag=ZONE value=GRAVEYARD"]);
     let s = tr.snapshot(&db);
-    assert!(s.field(true).is_empty() && s.my_graveyard.is_empty());
+    assert!(s.raw_field(true).is_empty() && s.my_graveyard.is_empty());
 }
 
 #[test]

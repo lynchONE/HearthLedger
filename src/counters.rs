@@ -45,6 +45,8 @@ pub struct Counters {
     pub shattered: bool,
     #[serde(skip)]
     observed_spells: i32,
+    #[serde(skip)]
+    pub hero_class: String,
 }
 
 fn base(id: &str) -> &str {
@@ -77,6 +79,7 @@ impl Counters {
         match base(id) {
             "OG_279" | "OG_280" | "WON_135" => self.cult = true,
             "DMF_254" | "DMF_254t3" | "DMF_254t4" | "DMF_254t5" | "DMF_254t7" => self.shattered = true,
+            "GDB_142" => self.progress.has_ceaseless_expanse = true,
             _ => {}
         }
     }
@@ -105,6 +108,19 @@ impl Counters {
             return;
         }
         self.progress.played(e, data.as_ref(), kind);
+        if !self.hero_class.is_empty() {
+            let card_cls = data
+                .as_ref()
+                .map(|c| c.card_class.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(e.card_class.as_str());
+            if !card_cls.is_empty()
+                && !card_cls.eq_ignore_ascii_case("NEUTRAL")
+                && !card_cls.eq_ignore_ascii_case(&self.hero_class)
+            {
+                self.progress.other_class_played += 1;
+            }
+        }
         if e.extra_copy() && !e.is_coin() {
             self.generated += 1;
         }

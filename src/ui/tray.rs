@@ -20,9 +20,14 @@ pub const HK_TOGGLE_OVERLAYS: i32 = 1001; // Ctrl+Shift+H
 pub const HK_TOGGLE_CLICK_THROUGH: i32 = 1002; // Ctrl+Shift+T
 pub const HK_TRIGGER_OCR: i32 = 1004; // Ctrl+Shift+S
 pub const HK_OPEN_DASHBOARD: i32 = 1005; // Ctrl+Shift+D
+pub const HK_TOGGLE_FRIENDS_AVOID: i32 = 1006; // Ctrl+Shift+F
 
 // 托盘右键菜单与悬浮窗关闭按钮命令 ID
 pub const CMD_OPEN_DASHBOARD: u32 = 2001;
+pub const CMD_OPEN_DECKS: u32 = 2040;
+pub const CMD_MINIMIZE_SECRETS: u32 = 2041;
+pub const CMD_RESTORE_SECRETS: u32 = 2042;
+pub const CMD_RESET_POSITIONS: u32 = 2043;
 pub const CMD_TOGGLE_OVERLAYS: u32 = 2002;
 pub const CMD_TOGGLE_CLICK_THROUGH: u32 = 2003;
 pub const CMD_TRIGGER_OCR: u32 = 2004;
@@ -31,6 +36,13 @@ pub const CMD_TOGGLE_RIGHT: u32 = 2007;
 pub const CMD_TOGGLE_DRAFT: u32 = 2008;
 pub const CMD_HIDE_LEFT: u32 = 2031;
 pub const CMD_HIDE_RIGHT: u32 = 2032;
+pub const CMD_MINIMIZE_LEFT: u32 = 2033;
+pub const CMD_MINIMIZE_RIGHT: u32 = 2034;
+pub const CMD_RESTORE_LEFT: u32 = 2035;
+pub const CMD_RESTORE_RIGHT: u32 = 2036;
+pub const CMD_COPY_LEFT: u32 = 2037;
+pub const CMD_COPY_RIGHT: u32 = 2038;
+pub const CMD_HIDE_SECRETS: u32 = 2039;
 pub const CMD_TOGGLE_MULLIGAN: u32 = 2009;
 pub const CMD_DEMO_CONSTRUCTED: u32 = 2010;
 pub const CMD_DEMO_ARENA: u32 = 2011;
@@ -138,6 +150,7 @@ pub fn show_tray_menu(
                 "  开启鼠标穿透 (Ctrl+Shift+T)"
             },
         );
+        add_item(CMD_RESET_POSITIONS, "重置所有浮窗位置");
         add_sep();
         add_item(CMD_TRIGGER_OCR, "竞技场离线 OCR 识卡 (Ctrl+Shift+S)");
         add_sep();
@@ -169,6 +182,7 @@ pub fn register_global_hotkeys(hwnd: HWND) {
         let _ = RegisterHotKey(hwnd, HK_TOGGLE_CLICK_THROUGH, mods, 'T' as u32);
         let _ = RegisterHotKey(hwnd, HK_TRIGGER_OCR, mods, 'S' as u32);
         let _ = RegisterHotKey(hwnd, HK_OPEN_DASHBOARD, mods, 'D' as u32);
+        let _ = RegisterHotKey(hwnd, HK_TOGGLE_FRIENDS_AVOID, mods, 'F' as u32);
     }
 }
 
@@ -180,6 +194,7 @@ pub fn unregister_global_hotkeys(hwnd: HWND) {
             HK_TOGGLE_CLICK_THROUGH,
             HK_TRIGGER_OCR,
             HK_OPEN_DASHBOARD,
+            HK_TOGGLE_FRIENDS_AVOID,
         ] {
             let _ = UnregisterHotKey(hwnd, id);
         }

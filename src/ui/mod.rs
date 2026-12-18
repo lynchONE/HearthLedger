@@ -20,12 +20,14 @@ use crate::ui::render::{as_pcwstr, to_wide_null, D2dResources};
 use crate::ui::tracker::{compute_overlay_layout, find_hearthstone_window, HearthstoneWindow};
 use crate::ui::tray::{
     add_tray_icon, register_global_hotkeys, remove_tray_icon, show_tray_menu,
-    unregister_global_hotkeys, CMD_DEMO_ARENA, CMD_DEMO_BG, CMD_DEMO_CONSTRUCTED, CMD_EXIT,
-    CMD_EXIT_DEMO, CMD_HIDE_LEFT, CMD_HIDE_RIGHT, CMD_OPEN_DASHBOARD, CMD_SETUP_LOG_CONFIG,
-    CMD_SYNC_CARDS, CMD_TOGGLE_CLICK_THROUGH, CMD_TOGGLE_DRAFT, CMD_TOGGLE_LEFT,
-    CMD_TOGGLE_MULLIGAN, CMD_TOGGLE_OVERLAYS, CMD_TOGGLE_RIGHT, CMD_TRIGGER_OCR, HK_OPEN_DASHBOARD,
-    HK_TOGGLE_CLICK_THROUGH, HK_TOGGLE_OVERLAYS, HK_TRIGGER_OCR, WM_APP_LAYOUT, WM_APP_REFRESH,
-    WM_APP_TRAY,
+    unregister_global_hotkeys, CMD_COPY_LEFT, CMD_COPY_RIGHT, CMD_DEMO_ARENA, CMD_DEMO_BG,
+    CMD_DEMO_CONSTRUCTED, CMD_EXIT, CMD_EXIT_DEMO, CMD_HIDE_LEFT, CMD_HIDE_RIGHT, CMD_HIDE_SECRETS,
+    CMD_MINIMIZE_LEFT, CMD_MINIMIZE_RIGHT, CMD_MINIMIZE_SECRETS, CMD_OPEN_DASHBOARD,
+    CMD_OPEN_DECKS, CMD_RESET_POSITIONS, CMD_RESTORE_LEFT, CMD_RESTORE_RIGHT, CMD_RESTORE_SECRETS,
+    CMD_SETUP_LOG_CONFIG, CMD_SYNC_CARDS, CMD_TOGGLE_CLICK_THROUGH, CMD_TOGGLE_DRAFT,
+    CMD_TOGGLE_LEFT, CMD_TOGGLE_MULLIGAN, CMD_TOGGLE_OVERLAYS, CMD_TOGGLE_RIGHT, CMD_TRIGGER_OCR,
+    HK_OPEN_DASHBOARD, HK_TOGGLE_CLICK_THROUGH, HK_TOGGLE_FRIENDS_AVOID, HK_TOGGLE_OVERLAYS,
+    HK_TRIGGER_OCR, WM_APP_LAYOUT, WM_APP_REFRESH, WM_APP_TRAY,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -67,10 +69,16 @@ fn visible_panels(
     if !snap.is_demo && snap.in_match() && cfg.match_options.disabled_modes.contains(&snap.table.game_type) {
         return [false; 3];
     }
+    let hide_opp_mulligan = cfg.match_options.hide_opp_in_mulligan
+        && snap.is_mulligan
+        && !snap.opponent.specified
+        && snap.in_match()
+        && !snap.is_demo;
     [
-        cfg.show_left && !draft,
+        cfg.show_left && !draft && !hide_opp_mulligan,
         cfg.show_right,
-        (cfg.opponent_badges && snap.opponent_slots() > 0)
+        snap.discover_count() > 0
+            || (cfg.opponent_badges && snap.opponent_slots() > 0)
             || (cfg.show_mulligan && snap.opening_count() > 0)
             || (draft
                 && cfg.show_draft_scores
@@ -113,6 +121,9 @@ fn same_pick(a: &crate::gamestate::ArenaDraftState, b: &crate::gamestate::ArenaD
 pub struct SharedRuntime {
     pub config: RwLock<AppConfig>,
     pub card_db: CardDb,
+    pub collection: RwLock<crate::collection::Collection>,
+    pub history: Mutex<crate::history::MatchHistory>,
+    last_finished: Mutex<Option<GameSnapshot>>,
     pub tracker: Mutex<GameTracker>,
     recompute: Mutex<()>,
     pub pick_stats: RwLock<ai::picks::PickStats>,
@@ -144,6 +155,8 @@ impl SharedRuntime {
         let snap = tracker.snapshot(&card_db);
         let advice = ai::card_hints(&snap, &Default::default());
 
+        let collection = crate::collection::Collection::load(std::path::Path::new(&cfg.data_dir));
+        let history = crate::history::MatchHistory::load(std::path::Path::new(&cfg.data_dir));
         Arc::new(Self {
             pick_stats: RwLock::new(Default::default()),
             hero_stats: RwLock::new(Default::default()),
@@ -155,6 +168,9 @@ impl SharedRuntime {
             forecast: RwLock::new(None),
             config: RwLock::new(cfg),
             card_db,
+            collection: RwLock::new(collection),
+            history: Mutex::new(history),
+            last_finished: Mutex::new(None),
             tracker: Mutex::new(tracker),
             recompute: Mutex::new(()),
             preview: Mutex::new(None),
@@ -202,12 +218,57 @@ impl SharedRuntime {
                     let _ = cfg.save();
                 }
             }
+            if !tr.pending_match_records.is_empty() {
+                let pending: Vec<_> = tr.pending_match_records.drain(..).collect();
+                let dir = self.config.read().unwrap().data_dir.clone();
+                let mut hist = self.history.lock().unwrap();
+                for rec in pending {
+                    hist.push(rec);
+                }
+                let _ = hist.save(std::path::Path::new(&dir));
+            }
             self.preview
                 .lock()
                 .unwrap()
                 .clone()
                 .unwrap_or_else(|| tr.snapshot(&self.card_db))
         };
+        // 对局结束后若关闭 close_on_game_end，保留最后一帧局内快照直至新局或退出游戏
+        if !snap.is_demo {
+            let close_on_end = self.config.read().unwrap().overlay.match_options.close_on_game_end;
+            let hs_running = self.hs_window.read().unwrap().is_some();
+            if snap.in_match() {
+                *self.last_finished.lock().unwrap() = Some(snap.clone());
+            } else if snap.mode != GameMode::Idle || !hs_running {
+                self.last_finished.lock().unwrap().take();
+            } else if !close_on_end {
+                if let Some(prev) = self.last_finished.lock().unwrap().clone() {
+                    snap = prev;
+                }
+            }
+        }
+        if snap.in_match() && !snap.is_demo {
+            let hist = self.history.lock().unwrap();
+            snap.deck_wr = hist.deck_stats(&snap.my_deck_code, &snap.my_deck_name, &snap.my_class);
+            snap.matchup_wr = hist.matchup_stats(
+                &snap.my_deck_code,
+                &snap.my_deck_name,
+                &snap.my_class,
+                &snap.opp_class,
+            );
+        }
+        // 竞技场实战中局内发现 3 选 1 联动 pick_stats 选取率
+        if snap.mode == GameMode::ArenaMatch && !snap.current_choices.is_empty() {
+            let stats = self.pick_stats.read().unwrap();
+            for c in &mut snap.current_choices {
+                if let Some(card) = self.card_db.get_by_id(&c.card_id) {
+                    let (g, cls) = stats.get(&snap.my_class, &card);
+                    if let Some(cnt) = cls.or(g) {
+                        c.discover_note = format!("选取 {:.1}%", cnt.percent());
+                    }
+                }
+            }
+        }
         if snap.mode == GameMode::ArenaDraft && snap.arena_draft.choosing_hero() {
             let cfg = self.config.read().unwrap();
             snap.mode_detail = "竞技场 · 选择英雄".into();
@@ -665,7 +726,18 @@ struct UiController {
     left_overlay: Box<OverlayWindow>,
     right_overlay: Box<OverlayWindow>,
     badges_overlay: Box<OverlayWindow>,
+    secrets_overlay: Box<OverlayWindow>,
+    timer_overlay: Box<OverlayWindow>,
+    my_counters_overlay: Box<OverlayWindow>,
+    opp_counters_overlay: Box<OverlayWindow>,
+    board_order_overlay: Box<OverlayWindow>,
+    max_resources_overlay: Box<OverlayWindow>,
+    quests_overlay: Box<OverlayWindow>,
+    arena_session_overlay: Box<OverlayWindow>,
     card_preview: Box<OverlayWindow>,
+    secrets_closed_in_match: bool,
+    friends_avoid_temp: bool,
+    board_hover_eid: Option<i32>,
     hover_target: Option<(String, tracker::WindowRect, std::time::Instant)>,
     last_clock: std::time::Instant,
     dashboard: DashboardManager,
@@ -678,6 +750,202 @@ struct HostUserData {
 fn hand_key(id: &str) -> Option<(i32, &str)> {
     let (eid, cid) = id.strip_prefix("hand:")?.split_once(':')?;
     Some((eid.parse().ok()?, cid))
+}
+
+/// 生成独立奥秘助手浮窗使用的去重候选列表（有效候选置顶，已排除项沉底变暗）
+fn build_secret_cards(
+    snap: &GameSnapshot,
+    db: &CardDb,
+) -> Vec<render::widgets::SecretCardItem> {
+    use std::collections::{HashMap, HashSet};
+    if snap.opp_secrets.is_empty() {
+        return vec![];
+    }
+    let arena = snap.mode == GameMode::ArenaMatch;
+    let mut valid_names: HashSet<&str> = HashSet::new();
+    let mut classes: Vec<&str> = Vec::new();
+    for s in &snap.opp_secrets {
+        for n in &s.possible_names {
+            valid_names.insert(n.as_str());
+        }
+        if !s.class_id.is_empty() && !classes.contains(&s.class_id.as_str()) {
+            classes.push(s.class_id.as_str());
+        }
+    }
+    let mut by_name: HashMap<String, render::widgets::SecretCardItem> = HashMap::new();
+    for cls in classes {
+        let mut pool = db.mode_secrets(cls, arena, &snap.opponent.format);
+        if pool.is_empty() {
+            pool = db.secrets_for_class(cls);
+        }
+        for c in pool {
+            let valid = valid_names.contains(c.name.as_str());
+            let entry = by_name.entry(c.name.clone()).or_insert_with(|| {
+                let view = crate::gamestate::DeckCardView {
+                    card_id: c.id.clone(),
+                    name: c.name.clone(),
+                    cost: c.cost,
+                    rarity: c.rarity.clone(),
+                    card_type: c.card_type.clone(),
+                    remaining: 1,
+                    total: 1,
+                    draw_prob_pct: 0.0,
+                    created: false,
+                    ..Default::default()
+                };
+                render::widgets::SecretCardItem {
+                    card: view,
+                    class_id: cls.to_string(),
+                    valid,
+                }
+            });
+            entry.valid |= valid;
+        }
+    }
+    let mut items: Vec<_> = by_name.into_values().collect();
+    let go_bottom = snap.table.options.secrets_go_to_bottom;
+    items.sort_by(|a, b| {
+        if go_bottom {
+            (!a.valid, &a.class_id, a.card.cost, &a.card.name)
+                .cmp(&(!b.valid, &b.class_id, b.card.cost, &b.card.name))
+        } else {
+            (&a.class_id, a.card.cost, &a.card.name)
+                .cmp(&(&b.class_id, b.card.cost, &b.card.name))
+        }
+    });
+    items
+}
+
+fn default_hero_dbf(class_id: &str) -> u32 {
+    match class_id.to_ascii_uppercase().as_str() {
+        "WARRIOR" => 7,
+        "HUNTER" => 31,
+        "DRUID" => 274,
+        "SHAMAN" => 1066,
+        "ROGUE" => 930,
+        "MAGE" => 637,
+        "PALADIN" => 671,
+        "PRIEST" => 813,
+        "WARLOCK" => 893,
+        "DEMONHUNTER" => 56550,
+        "DEATHKNIGHT" => 78065,
+        _ => 637,
+    }
+}
+
+fn build_side_deckstring(snap: &GameSnapshot, db: &CardDb, left: bool) -> String {
+    let raw_code = if !left && !snap.my_deck_code.is_empty() {
+        snap.my_deck_code.trim().to_string()
+    } else {
+        use std::collections::HashMap;
+        let mut counts: HashMap<u32, u32> = HashMap::new();
+        let mut add = |cid: &str, n: i32| {
+            if n <= 0 || cid.is_empty() {
+                return;
+            }
+            if let Some(c) = db.get_by_id(cid) {
+                if c.dbf_id > 0 {
+                    *counts.entry(c.dbf_id).or_default() += n as u32;
+                }
+            }
+        };
+        if !left {
+            for c in &snap.my_deck_remaining {
+                if !c.created {
+                    add(&c.card_id, c.remaining);
+                }
+            }
+            for e in &snap.my_hand {
+                if e.created_by == 0 && !e.is_coin() {
+                    add(&e.card_id, 1);
+                }
+            }
+            for c in &snap.my_played_cards {
+                if !c.created {
+                    add(&c.card_id, c.total);
+                }
+            }
+        } else {
+            for c in &snap.opp_played_cards {
+                if !c.created {
+                    add(&c.card_id, c.total);
+                }
+            }
+        }
+        if counts.is_empty() {
+            return String::new();
+        }
+        let hero = if left {
+            default_hero_dbf(&snap.opp_class)
+        } else if snap.mode == GameMode::ArenaDraft {
+            default_hero_dbf(&snap.arena_draft.hero_class)
+        } else {
+            default_hero_dbf(&snap.my_class)
+        };
+        let fmt = if snap.opponent.format == "FT_STANDARD" { 2 } else { 1 };
+        let pairs: Vec<(u32, u32)> = counts.into_iter().collect();
+        crate::parser::deckstring::encode_deckstring(fmt, hero, &pairs)
+    };
+    if raw_code.is_empty() || raw_code.starts_with("###") {
+        return raw_code;
+    }
+    let name = if left {
+        format!("对手 · {}（已观测）", if snap.opp_class_cn.is_empty() { "未知" } else { &snap.opp_class_cn })
+    } else if !snap.my_deck_name.is_empty() {
+        snap.my_deck_name.clone()
+    } else if !snap.my_class_cn.is_empty() {
+        format!("{}套牌", snap.my_class_cn)
+    } else {
+        "未命名套牌".to_string()
+    };
+    let cls_cn = if left {
+        snap.opp_class_cn.as_str()
+    } else if snap.mode == GameMode::ArenaDraft {
+        snap.arena_draft.hero_name.as_str()
+    } else {
+        snap.my_class_cn.as_str()
+    };
+    let mode_cn = match snap.opponent.format.as_str() {
+        "FT_STANDARD" => "标准模式",
+        "FT_WILD" => "狂野模式",
+        _ if matches!(snap.mode, GameMode::ArenaDraft | GameMode::ArenaMatch) => "竞技场",
+        _ => "狂野/自由模式",
+    };
+    format!("### {name}\n# 职业：{cls_cn}\n# 模式：{mode_cn}\n#\n{raw_code}")
+}
+
+fn copy_text_to_clipboard(text: &str) -> bool {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    const CF_UNICODETEXT: u32 = 13;
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = wide.len() * std::mem::size_of::<u16>();
+    unsafe {
+        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, bytes) else {
+            return false;
+        };
+        let ptr = GlobalLock(hmem) as *mut u16;
+        if ptr.is_null() {
+            let _ = GlobalFree(hmem);
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+        let _ = GlobalUnlock(hmem);
+        if OpenClipboard(HWND::default()).is_err() {
+            let _ = GlobalFree(hmem);
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let ok = SetClipboardData(CF_UNICODETEXT, HANDLE(hmem.0)).is_ok();
+        let _ = CloseClipboard();
+        if !ok {
+            let _ = GlobalFree(HGLOBAL(hmem.0));
+        }
+        ok
+    }
 }
 
 impl UiController {
@@ -713,16 +981,111 @@ impl UiController {
                     }
                 }
             }
+            if snap.opp_secrets.is_empty() {
+                self.secrets_closed_in_match = false;
+                self.secrets_overlay.panel.minimized = false;
+            }
+            ds.secret_cards = build_secret_cards(&snap, &self.runtime.card_db);
+            ds.collection = Rc::new(self.runtime.collection.read().unwrap().clone());
+            ds.arena_session = if snap.is_demo && matches!(snap.mode, GameMode::ArenaDraft | GameMode::ArenaMatch) {
+                render::widgets::ArenaSessionSummary {
+                    wins: 4,
+                    losses: 1,
+                    recent: vec![
+                        ("MAGE".into(), true),
+                        ("HUNTER".into(), true),
+                        ("DEATHKNIGHT".into(), false),
+                        ("WARRIOR".into(), true),
+                        ("PALADIN".into(), true),
+                    ],
+                }
+            } else {
+                let cls = if snap.mode == GameMode::ArenaDraft {
+                    snap.arena_draft.hero_class.as_str()
+                } else {
+                    snap.my_class.as_str()
+                };
+                let (wins, losses, recent) = self.runtime.history.lock().unwrap().arena_session_summary(cls, 6);
+                render::widgets::ArenaSessionSummary { wins, losses, recent }
+            };
             ds.snapshot = snap;
             ds.advice = adv;
             ds.click_through = cfg.overlay.click_through;
+            ds.lock_widgets = cfg.overlay.lock_widgets;
         }
 
         self.apply_layout_and_style();
         self.left_overlay.request_repaint();
         self.right_overlay.request_repaint();
         self.badges_overlay.request_repaint();
+        self.secrets_overlay.request_repaint();
+        self.timer_overlay.request_repaint();
+        self.my_counters_overlay.request_repaint();
+        self.opp_counters_overlay.request_repaint();
+        self.board_order_overlay.request_repaint();
+        self.max_resources_overlay.request_repaint();
+        self.quests_overlay.request_repaint();
+        self.arena_session_overlay.request_repaint();
         self.card_preview.request_repaint();
+    }
+
+    fn persist_layout_state(&self) {
+        let mut cfg = self.runtime.config.write().unwrap();
+        let all: [&OverlayWindow; 9] = [
+            &self.left_overlay,
+            &self.right_overlay,
+            &self.secrets_overlay,
+            &self.timer_overlay,
+            &self.my_counters_overlay,
+            &self.opp_counters_overlay,
+            &self.max_resources_overlay,
+            &self.quests_overlay,
+            &self.arena_session_overlay,
+        ];
+        cfg.overlay.widget_offsets.clear();
+        for ov in all {
+            if let Some(k) = ov.kind.offset_key(false) {
+                if ov.drag_offset != (0, 0) {
+                    cfg.overlay
+                        .widget_offsets
+                        .insert(k.to_string(), [ov.drag_offset.0, ov.drag_offset.1]);
+                }
+            }
+            if let Some(k) = ov.kind.offset_key(true) {
+                if ov.min_drag_offset != (0, 0) {
+                    cfg.overlay
+                        .widget_offsets
+                        .insert(k.to_string(), [ov.min_drag_offset.0, ov.min_drag_offset.1]);
+                }
+            }
+        }
+        cfg.overlay.left_folded = self.left_overlay.panel.folded;
+        cfg.overlay.right_folded = self.right_overlay.panel.folded;
+        let _ = cfg.save();
+    }
+
+    fn reset_all_positions(&mut self) {
+        for ov in [
+            &mut self.left_overlay,
+            &mut self.right_overlay,
+            &mut self.secrets_overlay,
+            &mut self.timer_overlay,
+            &mut self.my_counters_overlay,
+            &mut self.opp_counters_overlay,
+            &mut self.max_resources_overlay,
+            &mut self.quests_overlay,
+            &mut self.arena_session_overlay,
+        ] {
+            ov.drag_offset = (0, 0);
+            ov.min_drag_offset = (0, 0);
+        }
+        {
+            let mut cfg = self.runtime.config.write().unwrap();
+            cfg.overlay.widget_offsets.clear();
+            let _ = cfg.save();
+        }
+        self.apply_layout_and_style();
+        self.runtime.push_feedback("已重置所有浮窗位置", "全部悬浮窗已恢复默认锚点位置。");
     }
 
     fn apply_layout_and_style(&mut self) {
@@ -730,21 +1093,32 @@ impl UiController {
         let hs = *self.runtime.hs_window.read().unwrap();
         let snap = self.runtime.snapshot.read().unwrap();
         let snap_mode = snap.mode;
+        let in_match = snap.in_match();
+        let is_demo = snap.is_demo;
+        let game_type = snap.table.game_type.clone();
         let choosing_hero = snap.arena_draft.choosing_hero();
-        let [left, right, badges] = visible_panels(
-            &cfg.overlay,
-            hs,
-            &snap,
-            self.runtime.overlays_hidden_manual.load(Ordering::Relaxed),
-        );
-        let dock_draft = !snap.is_demo;
+        let hidden = self.runtime.overlays_hidden_manual.load(Ordering::Relaxed);
+        let [left_raw, right, badges] = visible_panels(&cfg.overlay, hs, &snap, hidden);
+        let left = left_raw && !self.friends_avoid_temp;
+        let dock_draft = !is_demo;
         let opening = snap.opening_count();
+        let disc = snap.discover_count();
         let slots = snap.opponent_slots();
         self.left_overlay.panel.prepare(&snap);
         self.right_overlay.panel.prepare(&snap);
         let left_h = self.left_overlay.panel.ideal_height(&snap, true);
         let right_h = self.right_overlay.panel.ideal_height(&snap, false);
+        let (my_cnt_n, my_cnt_w, my_cnt_h) = render::widgets::counters_window_size(&snap, false);
+        let (opp_cnt_n, opp_cnt_w, opp_cnt_h) = render::widgets::counters_window_size(&snap, true);
+        let (res_n, res_w, res_h) = render::widgets::max_resources_window_size(&snap);
+        let (quests_n, quests_w, quests_h) = render::widgets::quests_window_size(&snap);
+        let (arena_w, arena_h) = render::widgets::arena_session_window_size();
         drop(snap);
+        let secret_h = {
+            let ds = self.overlay_data.borrow();
+            render::widgets::secrets_ideal_height(&ds.secret_cards)
+        };
+        let has_secrets = !self.overlay_data.borrow().secret_cards.is_empty();
         let mut layout = compute_overlay_layout(
             hs,
             cfg.overlay.auto_dock,
@@ -752,16 +1126,37 @@ impl UiController {
             cfg.overlay.right_width,
             if opening > 0 { 48 } else { 39 },
             cfg.overlay.ui_scale,
+            cfg.overlay.avoid_friends_list,
         );
+        let left_scale = cfg.overlay.scale_for("left", layout.scale);
+        let right_scale = cfg.overlay.scale_for("right", layout.scale);
+        let secrets_scale = cfg.overlay.scale_for("secrets", layout.scale);
+        let timer_scale = cfg.overlay.scale_for("timer", layout.scale);
+        let counters_scale = cfg.overlay.scale_for("counters", layout.scale);
+        if (left_scale - layout.scale).abs() > 0.01 {
+            let lw = (cfg.overlay.left_width as f32 * left_scale).round() as i32;
+            layout.left.right = layout.left.left + lw.max(150);
+        }
+        if (right_scale - layout.scale).abs() > 0.01 {
+            let rw = (cfg.overlay.right_width as f32 * right_scale).round() as i32;
+            layout.right.left = layout.right.right - rw.max(150);
+        }
+        let raw_left = layout.left;
+        let raw_right = layout.right;
 
         let mut badges_scale = layout.scale;
-        if opening > 0 {
+        if snap_mode != GameMode::ArenaDraft && disc > 0 {
+            if let Some(h) = hs {
+                (layout.badges, badges_scale) = tracker::discover_layout(h.client, disc);
+            }
+        } else if opening > 0 {
             if let Some(h) = hs {
                 (layout.badges, badges_scale) = tracker::opening_layout(h.client, opening);
             }
         } else if slots > 0 {
             if let Some(h) = hs {
                 (layout.badges, badges_scale) = tracker::opponent_layout(h.client, slots);
+                badges_scale = cfg.overlay.scale_for("opp_hand", badges_scale);
             }
         } else if snap_mode == GameMode::ArenaDraft {
             if let Some(h) = hs.filter(|_| dock_draft) {
@@ -784,27 +1179,124 @@ impl UiController {
             snap_mode,
             GameMode::Constructed | GameMode::ArenaMatch | GameMode::ArenaDraft
         ) {
-            for (rect, content) in [(&mut layout.left, left_h), (&mut layout.right, right_h)] {
-                rect.bottom = rect
-                    .bottom
-                    .min(rect.top + (content * layout.scale).ceil() as i32);
+            for (rect, content, min, sc) in [
+                (&mut layout.left, left_h, self.left_overlay.panel.minimized, left_scale),
+                (&mut layout.right, right_h, self.right_overlay.panel.minimized, right_scale),
+            ] {
+                if !min {
+                    rect.bottom = rect
+                        .bottom
+                        .min(rect.top + (content * sc).ceil() as i32);
+                }
             }
         }
-        self.badges_overlay.set_opacity(cfg.overlay.opacity);
+        if self.left_overlay.panel.minimized && snap_mode != GameMode::Battlegrounds {
+            layout.left = tracker::minimized_rect(raw_left, true, left_scale);
+        }
+        if self.right_overlay.panel.minimized && snap_mode != GameMode::Battlegrounds {
+            layout.right = tracker::minimized_rect(raw_right, false, right_scale);
+        }
+        let game_visible = hs.is_some_and(|h| !h.is_minimized && (h.is_foreground || cfg.overlay.show_in_background));
+        let match_allowed = !hidden
+            && cfg.overlay.enabled
+            && (is_demo || game_visible)
+            && in_match
+            && (is_demo || !cfg.overlay.match_options.disabled_modes.contains(&game_type));
+        let show_secrets = match_allowed
+            && cfg.overlay.match_options.show_secrets_helper
+            && !self.secrets_closed_in_match
+            && has_secrets;
+        let show_timer = match_allowed && cfg.overlay.match_options.timer;
+        let show_my_cnt = match_allowed && my_cnt_n > 0;
+        let show_opp_cnt = match_allowed && opp_cnt_n > 0;
+        let show_res = match_allowed && res_n > 0;
+        let show_quests = !hidden
+            && cfg.overlay.enabled
+            && cfg.overlay.show_quests_widget
+            && (is_demo || game_visible)
+            && quests_n > 0;
+        let show_arena_sess = !hidden
+            && cfg.overlay.enabled
+            && cfg.overlay.show_arena_session_widget
+            && (is_demo || game_visible)
+            && matches!(snap_mode, GameMode::ArenaDraft | GameMode::ArenaMatch)
+            && {
+                let ds = self.overlay_data.borrow();
+                is_demo || ds.arena_session.wins + ds.arena_session.losses > 0
+            };
+
+        let mut secrets_rect = tracker::secrets_layout(hs, raw_right, secrets_scale, secret_h);
+        if self.secrets_overlay.panel.minimized {
+            secrets_rect = tracker::secrets_minimized_rect(secrets_rect, secrets_scale);
+        }
+        let timer_rect = tracker::timer_layout(hs, raw_right, timer_scale);
+        let my_cnt_rect = tracker::counters_layout(hs, raw_left, raw_right, counters_scale, false, my_cnt_w, my_cnt_h);
+        let opp_cnt_rect = tracker::counters_layout(hs, raw_left, raw_right, counters_scale, true, opp_cnt_w, opp_cnt_h);
+        let res_rect = tracker::max_resources_layout(hs, raw_right, timer_scale, res_w, res_h);
+        let quests_rect = tracker::quests_layout(hs, raw_left, layout.scale, quests_w, quests_h);
+        let arena_rect = tracker::arena_session_layout(hs, raw_right, layout.scale, arena_w, arena_h);
+        let (board_rect, board_scale, show_board) = if match_allowed
+            && cfg.overlay.match_options.show_board_order
+        {
+            if let Some((r, sc0)) = tracker::board_order_layout(hs) {
+                let sc = cfg.overlay.scale_for("board_order", sc0);
+                let ds = self.overlay_data.borrow();
+                let has_pts = !render::widgets::board_order_positions(
+                    &ds.snapshot,
+                    r.width() as f32 / sc,
+                    r.height() as f32 / sc,
+                )
+                .is_empty();
+                (r, sc, has_pts)
+            } else {
+                (tracker::WindowRect::default(), layout.scale, false)
+            }
+        } else {
+            (tracker::WindowRect::default(), layout.scale, false)
+        };
+
+        let hide_cap = cfg.overlay.hide_from_capture;
+        self.overlay_data.borrow_mut().lock_widgets = cfg.overlay.lock_widgets;
+        self.badges_overlay.set_opacity(if slots > 0 && disc == 0 {
+            cfg.overlay.opacity_for("opp_hand")
+        } else {
+            cfg.overlay.opacity
+        });
+        self.badges_overlay.set_hide_from_capture(hide_cap);
         self.badges_overlay.set_click_through(
-            opening > 0 || slots > 0 || choosing_hero || cfg.overlay.click_through,
+            opening > 0 || disc > 0 || slots > 0 || choosing_hero || cfg.overlay.click_through,
         );
-        for ov in [&mut self.left_overlay, &mut self.right_overlay] {
-            ov.set_opacity(cfg.overlay.opacity);
+        self.board_order_overlay.set_opacity(cfg.overlay.opacity_for("board_order"));
+        self.board_order_overlay.set_hide_from_capture(hide_cap);
+        self.board_order_overlay.set_click_through(true);
+        self.card_preview.set_hide_from_capture(hide_cap);
+        for (ov, key) in [
+            (&mut self.left_overlay, "left"),
+            (&mut self.right_overlay, "right"),
+            (&mut self.secrets_overlay, "secrets"),
+            (&mut self.timer_overlay, "timer"),
+            (&mut self.my_counters_overlay, "counters"),
+            (&mut self.opp_counters_overlay, "counters"),
+            (&mut self.max_resources_overlay, "timer"),
+            (&mut self.quests_overlay, "right"),
+            (&mut self.arena_session_overlay, "right"),
+        ] {
+            ov.set_opacity(cfg.overlay.opacity_for(key));
+            ov.set_hide_from_capture(hide_cap);
             ov.set_click_through(cfg.overlay.click_through);
         }
 
-        self.left_overlay
-            .set_bounds(layout.left, layout.scale, left);
-        self.right_overlay
-            .set_bounds(layout.right, layout.scale, right);
-        self.badges_overlay
-            .set_bounds(layout.badges, badges_scale, badges);
+        self.left_overlay.set_bounds(layout.left, left_scale, left);
+        self.right_overlay.set_bounds(layout.right, right_scale, right);
+        self.badges_overlay.set_bounds(layout.badges, badges_scale, badges);
+        self.secrets_overlay.set_bounds(secrets_rect, secrets_scale, show_secrets);
+        self.timer_overlay.set_bounds(timer_rect, timer_scale, show_timer);
+        self.my_counters_overlay.set_bounds(my_cnt_rect, counters_scale, show_my_cnt);
+        self.opp_counters_overlay.set_bounds(opp_cnt_rect, counters_scale, show_opp_cnt);
+        self.max_resources_overlay.set_bounds(res_rect, timer_scale, show_res);
+        self.quests_overlay.set_bounds(quests_rect, layout.scale, show_quests);
+        self.arena_session_overlay.set_bounds(arena_rect, layout.scale, show_arena_sess);
+        self.board_order_overlay.set_bounds(board_rect, board_scale, show_board);
         self.follow_game();
     }
 
@@ -815,9 +1307,17 @@ impl UiController {
         if let Some(hs) = *self.runtime.hs_window.read().unwrap() {
             OverlayWindow::follow_game(
                 hs.handle,
-                [
+                &[
                     &self.left_overlay,
                     &self.right_overlay,
+                    &self.secrets_overlay,
+                    &self.timer_overlay,
+                    &self.my_counters_overlay,
+                    &self.opp_counters_overlay,
+                    &self.max_resources_overlay,
+                    &self.quests_overlay,
+                    &self.arena_session_overlay,
+                    &self.board_order_overlay,
                     &self.badges_overlay,
                     &self.card_preview,
                 ],
@@ -860,11 +1360,24 @@ impl UiController {
         if locked {
             return;
         }
-        let hit = if enabled
-            && unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.is_ok()
-        {
+        let cursor_ok = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.is_ok();
+        if cursor_ok {
+            for ov in [
+                &mut self.left_overlay,
+                &mut self.right_overlay,
+                &mut self.secrets_overlay,
+                &mut self.my_counters_overlay,
+                &mut self.opp_counters_overlay,
+            ] {
+                ov.update_cursor(p.x, p.y);
+            }
+        }
+        let hit = if enabled && cursor_ok {
             [
                 &self.badges_overlay,
+                &self.secrets_overlay,
+                &self.my_counters_overlay,
+                &self.opp_counters_overlay,
                 &self.right_overlay,
                 &self.left_overlay,
             ]
@@ -877,8 +1390,53 @@ impl UiController {
             if self.hover_target.take().is_some() {
                 self.clear_hover();
             }
+            // 零内存读取方案：悬停游戏内我方底部手牌时，按客户区扇形几何映射同步高亮右侧记牌器关联牌
+            let board_hover = self.runtime.config.read().unwrap().overlay.board_hand_hover;
+            let hs_fg = self
+                .runtime
+                .hs_window
+                .read()
+                .unwrap()
+                .filter(|h| h.is_foreground && !h.is_minimized);
+            let next_eid = if board_hover && cursor_ok {
+                if let Some(h) = hs_fg {
+                    let snap = self.runtime.snapshot.read().unwrap();
+                    if snap.in_match() && !snap.is_mulligan {
+                        tracker::player_hand_slot_at(h.client, snap.my_hand.len(), p.x, p.y)
+                            .and_then(|slot| snap.my_hand.get(slot))
+                            .map(|e| e.id)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if next_eid != self.board_hover_eid {
+                self.board_hover_eid = next_eid;
+                let impact = next_eid.and_then(|eid| {
+                    let snap = self.runtime.snapshot.read().unwrap();
+                    self.runtime.card_db.impact(&snap, eid).map(Rc::new)
+                });
+                let had = self.overlay_data.borrow().board_impact.is_some();
+                let has = impact.is_some();
+                self.overlay_data.borrow_mut().board_impact = impact;
+                if had || has {
+                    self.right_overlay.request_repaint();
+                }
+            }
             return;
         };
+        let id = id.to_string();
+        let id = id.as_str();
+        if self.board_hover_eid.take().is_some() {
+            let had = self.overlay_data.borrow_mut().board_impact.take().is_some();
+            if had {
+                self.right_overlay.request_repaint();
+            }
+        }
         match &self.hover_target {
             Some((old, r, since)) if old == id && *r == row => {
                 if since.elapsed() < Duration::from_millis(110)
@@ -907,7 +1465,7 @@ impl UiController {
             view
         } else if let Some(key) = id.strip_prefix("board:") {
             let left = key.starts_with("true:");
-            let Some(r) = snap.field(left).iter().find(|r| r.hover_id(left) == id) else { return };
+            let Some(r) = snap.raw_field(left).iter().find(|r| r.hover_id(left) == id) else { return };
             let class = if left { &snap.opp_class } else { &snap.my_class };
             let mut view = if r.kind == "附加" {
                 crate::carddb::preview::CardPreview::default()
@@ -962,6 +1520,54 @@ impl UiController {
             };
             view.effects
                 .insert(0, (format!("{} · {}", p.label, p.source), detail.into()));
+            view
+        } else if let Some(key) = id.strip_prefix("recap:") {
+            let Some((side, kind)) = key.split_once(':') else {
+                return;
+            };
+            let is_left = side == "left";
+            let who = if is_left { "对手" } else { "我方" };
+            let mut view = crate::carddb::preview::CardPreview::default();
+            if kind == "hand" {
+                let n = if is_left { snap.opp_hand.len() } else { snap.my_hand.len() };
+                let created = if is_left {
+                    snap.opp_hand.iter().filter(|c| c.is_created).count()
+                } else {
+                    snap.my_hand.iter().filter(|e| e.created_by > 0 || e.trace.generated).count()
+                };
+                view.heading = format!("{who}手牌统计");
+                let mut desc = format!("当前手牌 {n} / 10 张");
+                if created > 0 {
+                    desc.push_str(&format!("（含 {created} 张衍生/复制）"));
+                }
+                if n >= 10 {
+                    desc.push_str(" · 已满手牌，下一抽将爆牌");
+                }
+                view.effects.push((format!("手牌：{n} 张"), desc));
+            } else {
+                let n = if is_left { snap.opp_deck_count } else { snap.my_deck_count };
+                let ins = snap.inserts(is_left);
+                let plagues: i32 = ins
+                    .active
+                    .iter()
+                    .filter(|r| r.label == "抽到施放")
+                    .map(|r| r.card.total)
+                    .sum();
+                let unknown = if is_left { 0 } else { snap.unidentified_deck_count() };
+                view.heading = format!("{who}牌库统计");
+                let mut desc = if n == 0 {
+                    "牌库已空，下一次抽牌将受到疲劳伤害。".to_string()
+                } else {
+                    format!("剩余 {n} 张，单张抽中概率约 {:.1}%。", 100.0 / n as f32)
+                };
+                if unknown > 0 {
+                    desc.push_str(&format!(" 其中 {unknown} 张尚未公开身份。"));
+                }
+                if plagues > 0 {
+                    desc.push_str(&format!(" 含 {plagues} 张疫病/抽到施放牌。"));
+                }
+                view.effects.push((format!("牌库：{n} 张"), desc));
+            }
             view
         } else if let Some(key) = id.strip_prefix("counter:") {
             let Some((side, idx)) = key.split_once(':') else {
@@ -1137,15 +1743,72 @@ impl UiController {
         if cmd == CMD_TOGGLE_DRAFT {
             self.runtime.recompute_snapshot_and_advice();
         }
+        if cmd == CMD_TOGGLE_LEFT && self.runtime.config.read().unwrap().overlay.show_left {
+            self.left_overlay.panel.minimized = false;
+        }
+        if cmd == CMD_TOGGLE_RIGHT && self.runtime.config.read().unwrap().overlay.show_right {
+            self.right_overlay.panel.minimized = false;
+        }
         self.apply_layout_and_style();
+    }
+
+    fn copy_side_deck(&mut self, left: bool) {
+        let code = {
+            let snap = self.runtime.snapshot.read().unwrap();
+            build_side_deckstring(&snap, &self.runtime.card_db, left)
+        };
+        if code.is_empty() {
+            self.runtime.push_feedback("暂无可复制的套牌代码", "当前侧尚未收集到足够卡牌。");
+            return;
+        }
+        if copy_text_to_clipboard(&code) {
+            let ov = if left { &mut self.left_overlay } else { &mut self.right_overlay };
+            ov.panel.mark_copied();
+            ov.request_repaint();
+            self.runtime.push_feedback("已复制卡组代码", code);
+        } else {
+            self.runtime.push_feedback("复制卡组代码失败", "无法访问系统剪贴板。");
+        }
     }
 
     fn handle_command_id(&mut self, cmd: u32) {
         match cmd {
             CMD_OPEN_DASHBOARD => self.dashboard.open(),
+            CMD_OPEN_DECKS => self.dashboard.open_tab("deck"),
+            CMD_RESET_POSITIONS => self.reset_all_positions(),
             CMD_TOGGLE_OVERLAYS => self.toggle_overlays(),
             CMD_TOGGLE_CLICK_THROUGH => self.toggle_click_through(),
             CMD_TRIGGER_OCR => self.runtime.trigger_arena_ocr_async(),
+            CMD_MINIMIZE_LEFT => {
+                self.left_overlay.panel.minimized = true;
+                self.apply_layout_and_style();
+            }
+            CMD_MINIMIZE_RIGHT => {
+                self.right_overlay.panel.minimized = true;
+                self.apply_layout_and_style();
+            }
+            CMD_RESTORE_LEFT => {
+                self.left_overlay.panel.minimized = false;
+                self.apply_layout_and_style();
+            }
+            CMD_RESTORE_RIGHT => {
+                self.right_overlay.panel.minimized = false;
+                self.apply_layout_and_style();
+            }
+            CMD_COPY_LEFT => self.copy_side_deck(true),
+            CMD_COPY_RIGHT => self.copy_side_deck(false),
+            CMD_HIDE_SECRETS => {
+                self.secrets_closed_in_match = true;
+                self.apply_layout_and_style();
+            }
+            CMD_MINIMIZE_SECRETS => {
+                self.secrets_overlay.panel.minimized = true;
+                self.apply_layout_and_style();
+            }
+            CMD_RESTORE_SECRETS => {
+                self.secrets_overlay.panel.minimized = false;
+                self.apply_layout_and_style();
+            }
             CMD_TOGGLE_LEFT | CMD_TOGGLE_RIGHT | CMD_TOGGLE_DRAFT | CMD_HIDE_LEFT
             | CMD_HIDE_RIGHT | CMD_TOGGLE_MULLIGAN => self.change_panel(cmd),
             CMD_DEMO_CONSTRUCTED => self.runtime.set_preview(Some("constructed")),
@@ -1205,7 +1868,12 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
         snapshot: runtime.snapshot.read().unwrap().clone(),
         advice: runtime.advice.read().unwrap().clone(),
         click_through: cfg.overlay.click_through,
+        lock_widgets: cfg.overlay.lock_widgets,
         hovered: None,
+        board_impact: None,
+        collection: Rc::new(runtime.collection.read().unwrap().clone()),
+        secret_cards: Vec::new(),
+        arena_session: Default::default(),
     }));
 
     let layout = compute_overlay_layout(
@@ -1215,9 +1883,10 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
         cfg.overlay.right_width,
         39,
         cfg.overlay.ui_scale,
+        cfg.overlay.avoid_friends_list,
     );
 
-    let left_overlay = OverlayWindow::create(
+    let mut left_overlay = OverlayWindow::create(
         OverlayKind::Left,
         "HearthLedger 左侧记牌与情报悬浮窗",
         layout.left,
@@ -1229,7 +1898,7 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
         tiles.clone(),
         runtime.host_hwnd_raw.clone(),
     )?;
-    let right_overlay = OverlayWindow::create(
+    let mut right_overlay = OverlayWindow::create(
         OverlayKind::Right,
         "HearthLedger 右侧牌库与任务悬浮窗",
         layout.right,
@@ -1248,6 +1917,132 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
         layout.scale,
         cfg.overlay.opacity,
         cfg.overlay.click_through,
+        Rc::clone(&d2d_res),
+        Rc::clone(&overlay_data),
+        tiles.clone(),
+        runtime.host_hwnd_raw.clone(),
+    )?;
+
+    let mut secrets_overlay = OverlayWindow::create(
+        OverlayKind::Secrets,
+        "HearthLedger 奥秘助手",
+        tracker::secrets_layout(find_hearthstone_window(), layout.right, layout.scale, 120.0),
+        layout.scale,
+        cfg.overlay.opacity,
+        cfg.overlay.click_through,
+        Rc::clone(&d2d_res),
+        Rc::clone(&overlay_data),
+        tiles.clone(),
+        runtime.host_hwnd_raw.clone(),
+    )?;
+    let mut timer_overlay = OverlayWindow::create(
+        OverlayKind::Timer,
+        "HearthLedger 回合计时器",
+        tracker::timer_layout(find_hearthstone_window(), layout.right, layout.scale),
+        layout.scale,
+        cfg.overlay.opacity,
+        cfg.overlay.click_through,
+        Rc::clone(&d2d_res),
+        Rc::clone(&overlay_data),
+        tiles.clone(),
+        runtime.host_hwnd_raw.clone(),
+    )?;
+    let mut my_counters_overlay = OverlayWindow::create(
+        OverlayKind::MyCounters,
+        "HearthLedger 我方计数器",
+        tracker::counters_layout(find_hearthstone_window(), layout.left, layout.right, layout.scale, false, 60.0, 64.0),
+        layout.scale,
+        cfg.overlay.opacity,
+        cfg.overlay.click_through,
+        Rc::clone(&d2d_res),
+        Rc::clone(&overlay_data),
+        tiles.clone(),
+        runtime.host_hwnd_raw.clone(),
+    )?;
+    let mut opp_counters_overlay = OverlayWindow::create(
+        OverlayKind::OppCounters,
+        "HearthLedger 对手计数器",
+        tracker::counters_layout(find_hearthstone_window(), layout.left, layout.right, layout.scale, true, 60.0, 64.0),
+        layout.scale,
+        cfg.overlay.opacity,
+        cfg.overlay.click_through,
+        Rc::clone(&d2d_res),
+        Rc::clone(&overlay_data),
+        tiles.clone(),
+        runtime.host_hwnd_raw.clone(),
+    )?;
+
+    let mut max_resources_overlay = OverlayWindow::create(
+        OverlayKind::MaxResources,
+        "HearthLedger 资源上限提示",
+        tracker::WindowRect::default(),
+        layout.scale,
+        cfg.overlay.opacity,
+        cfg.overlay.click_through,
+        Rc::clone(&d2d_res),
+        Rc::clone(&overlay_data),
+        tiles.clone(),
+        runtime.host_hwnd_raw.clone(),
+    )?;
+
+    let mut quests_overlay = OverlayWindow::create(
+        OverlayKind::Quests,
+        "HearthLedger 任务进度",
+        tracker::WindowRect::default(),
+        layout.scale,
+        cfg.overlay.opacity,
+        cfg.overlay.click_through,
+        Rc::clone(&d2d_res),
+        Rc::clone(&overlay_data),
+        tiles.clone(),
+        runtime.host_hwnd_raw.clone(),
+    )?;
+    let mut arena_session_overlay = OverlayWindow::create(
+        OverlayKind::ArenaSession,
+        "HearthLedger 竞技场本轮战绩",
+        tracker::WindowRect::default(),
+        layout.scale,
+        cfg.overlay.opacity,
+        cfg.overlay.click_through,
+        Rc::clone(&d2d_res),
+        Rc::clone(&overlay_data),
+        tiles.clone(),
+        runtime.host_hwnd_raw.clone(),
+    )?;
+
+    // 恢复持久化的浮窗拖动偏移与分区折叠状态
+    left_overlay.panel.folded = cfg.overlay.left_folded;
+    right_overlay.panel.folded = cfg.overlay.right_folded;
+    for ov in [
+        &mut left_overlay,
+        &mut right_overlay,
+        &mut secrets_overlay,
+        &mut timer_overlay,
+        &mut my_counters_overlay,
+        &mut opp_counters_overlay,
+        &mut max_resources_overlay,
+        &mut quests_overlay,
+        &mut arena_session_overlay,
+    ] {
+        if let Some(k) = ov.kind.offset_key(false) {
+            if let Some(&[dx, dy]) = cfg.overlay.widget_offsets.get(k) {
+                ov.drag_offset = (dx, dy);
+            }
+        }
+        if let Some(k) = ov.kind.offset_key(true) {
+            if let Some(&[dx, dy]) = cfg.overlay.widget_offsets.get(k) {
+                ov.min_drag_offset = (dx, dy);
+            }
+        }
+    }
+
+    let board_order_overlay = OverlayWindow::create(
+        OverlayKind::BoardOrder,
+        "HearthLedger 战场入场顺序",
+        tracker::WindowRect::default(),
+        layout.scale,
+        cfg.overlay.opacity,
+        true,
         Rc::clone(&d2d_res),
         Rc::clone(&overlay_data),
         tiles.clone(),
@@ -1278,7 +2073,18 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
         left_overlay,
         right_overlay,
         badges_overlay,
+        secrets_overlay,
+        timer_overlay,
+        my_counters_overlay,
+        opp_counters_overlay,
+        board_order_overlay,
+        max_resources_overlay,
+        quests_overlay,
+        arena_session_overlay,
         card_preview,
+        secrets_closed_in_match: false,
+        friends_avoid_temp: false,
+        board_hover_eid: None,
         hover_target: None,
         last_clock: std::time::Instant::now(),
         dashboard,
@@ -1342,6 +2148,7 @@ pub fn run_native_app(cfg: AppConfig, card_db: CardDb) -> Result<(), String> {
                 changed
             } else if last_hs.is_some() {
                 watcher = LogWatcher::new();
+                bg_rt.last_finished.lock().unwrap().take();
                 bg_rt.tracker.lock().unwrap().leave_game();
                 true
             } else {
@@ -1577,8 +2384,9 @@ unsafe extern "system" fn host_wnd_proc(
                 let ds = ctrl.overlay_data.borrow();
                 if ds.snapshot.in_match() && !ds.snapshot.is_demo && ds.snapshot.table.options.timer {
                     drop(ds);
-                    ctrl.left_overlay.request_repaint();
-                    ctrl.right_overlay.request_repaint();
+                    if ctrl.timer_overlay.is_visible() {
+                        ctrl.timer_overlay.request_repaint();
+                    }
                 }
             }
             ctrl.update_hover();
@@ -1591,6 +2399,10 @@ unsafe extern "system" fn host_wnd_proc(
         }
         WM_APP_LAYOUT => {
             ctrl.apply_layout_and_style();
+            LRESULT(0)
+        }
+        overlays::WM_APP_PERSIST_LAYOUT => {
+            ctrl.persist_layout_state();
             LRESULT(0)
         }
         WM_APP_TRAY => {
@@ -1620,6 +2432,10 @@ unsafe extern "system" fn host_wnd_proc(
                 HK_TOGGLE_CLICK_THROUGH => ctrl.toggle_click_through(),
                 HK_TRIGGER_OCR => ctrl.runtime.trigger_arena_ocr_async(),
                 HK_OPEN_DASHBOARD => ctrl.dashboard.open(),
+                HK_TOGGLE_FRIENDS_AVOID => {
+                    ctrl.friends_avoid_temp = !ctrl.friends_avoid_temp;
+                    ctrl.apply_layout_and_style();
+                }
                 _ => {}
             }
             LRESULT(0)

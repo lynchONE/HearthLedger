@@ -9,8 +9,20 @@ pub struct Order {
     top: Vec<Mark>,
     bottom: Vec<Mark>,
     choice: Option<Choice>,
+    /// 当前进行中的己方 GENERAL（发现/抉择）三选一实体 ID 列表
+    active_discover_id: Option<i32>,
+    active_discover: Vec<i32>,
     sorted: Option<i32>,
     discoveries: std::collections::VecDeque<(i32, String)>,
+}
+
+impl Order {
+    pub fn clear_discover(&mut self) -> bool {
+        let had = !self.active_discover.is_empty() || self.active_discover_id.is_some();
+        self.active_discover_id = None;
+        self.active_discover.clear();
+        had
+    }
 }
 
 #[derive(Debug)]
@@ -132,7 +144,18 @@ impl Order {
     }
 
     pub fn populate(&self, tr: &GameTracker, snap: &mut GameSnapshot) {
-        if !matches!(snap.mode, GameMode::Constructed | GameMode::ArenaMatch) || snap.my_deck_count <= 0 {
+        if !matches!(snap.mode, GameMode::Constructed | GameMode::ArenaMatch) {
+            return;
+        }
+        // 填充当前进行中的发现/抉择候选（仅展示已公开 CardID 的实体，牌库为空时也生效）
+        snap.current_choices = self
+            .active_discover
+            .iter()
+            .filter_map(|eid| tr.entities.get(eid))
+            .filter(|e| !e.card_id.is_empty())
+            .map(DeckCardView::from)
+            .collect();
+        if snap.my_deck_count <= 0 {
             return;
         }
         let in_deck = |m: &Mark| {
@@ -291,8 +314,23 @@ impl GameTracker {
                             id,
                             ..Default::default()
                         });
-            } else if let Some(c) = &mut self.deck_order.choice {
-                c.confirmed = Some(c.id) == id;
+                if payload.contains("ChoiceType=GENERAL") {
+                    self.deck_order.active_discover_id = id;
+                    self.deck_order.active_discover.clear();
+                }
+            } else {
+                if self.deck_order.active_discover_id.is_some()
+                    && self.deck_order.active_discover_id == id
+                {
+                    self.deck_order.clear_discover();
+                    if let Some(c) = &mut self.deck_order.choice {
+                        c.confirmed = Some(c.id) == id;
+                    }
+                    return true;
+                }
+                if let Some(c) = &mut self.deck_order.choice {
+                    c.confirmed = Some(c.id) == id;
+                }
             }
             return false;
         }
@@ -314,8 +352,18 @@ impl GameTracker {
             .get(&c.source)
             .filter(|e| e.controller == self.local_player_id)
         else {
+            if offers && self.deck_order.active_discover_id == Some(c.id) {
+                self.deck_order.clear_discover();
+            }
             return false;
         };
+        let mut discover_changed = false;
+        if offers && self.deck_order.active_discover_id == Some(c.id) {
+            if !self.deck_order.active_discover.contains(&id) {
+                self.deck_order.active_discover.push(id);
+                discover_changed = true;
+            }
+        }
         let dredge = dredges(src);
         let source_id = src.card_id.clone();
         let cid = base(&source_id);
@@ -325,7 +373,7 @@ impl GameTracker {
                 "BT_323" | "VAC_444" | "TIME_701" | "WW_092" | "BE_150" | "TIME_730"
             )
         {
-            return false;
+            return discover_changed;
         }
         let source = c.source;
         if offers {

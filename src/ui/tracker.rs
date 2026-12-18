@@ -333,6 +333,7 @@ pub fn opening_layout(client: WindowRect, n: usize) -> (WindowRect, f32) {
 }
 
 /// 计算左右记牌器与卡牌下方标签的初始布局
+#[allow(clippy::too_many_arguments)]
 pub fn compute_overlay_layout(
     hs: Option<HearthstoneWindow>,
     auto_dock: bool,
@@ -340,6 +341,7 @@ pub fn compute_overlay_layout(
     right_dip_w: i32,
     badges_dip_h: i32,
     user_scale: f32,
+    avoid_friends: bool,
 ) -> OverlayLayout {
     let work = hs
         .filter(|h| auto_dock && !h.is_minimized)
@@ -362,15 +364,23 @@ pub fn compute_overlay_layout(
     let scale = compute_adaptive_scale(base, user_scale).min((work.height() as f32 / 490.0).max(0.85));
     let px = |dip: i32| -> i32 { ((dip as f32) * scale).round() as i32 };
 
-    // 按当前分辨率限制侧栏最大占比（不超过基准宽度的 21%），既大而清晰又不挡核心战场
+    // 按当前分辨率限制侧栏最大占比（不超过基准宽度的 21%），支持 Firestone 默认 227 DIP 宽度
     let max_side_px = ((base.width() as f32) * 0.21).round() as i32;
-    let min_side_px = px(260);
+    let min_side_px = px(200);
     let left_w = px(left_dip_w).clamp(min_side_px.min(max_side_px), max_side_px.max(min_side_px));
     let right_w = px(right_dip_w).clamp(min_side_px.min(max_side_px), max_side_px.max(min_side_px));
 
-    let margin = px(10);
-    let side_top = (base.top + px(42)).clamp(work.top + margin, work.bottom - px(420));
-    let side_bottom = (base.bottom - px(24)).clamp(side_top + px(380), work.bottom - margin);
+    let margin = px(8);
+    // 对齐 Firestone 默认纵坐标：右侧偏高(top≈10)、左侧略低(top≈42)
+    let right_top = (base.top + px(14)).clamp(work.top + margin, work.bottom - px(420));
+    let left_top = (base.top + px(46)).clamp(work.top + margin, work.bottom - px(420));
+    let side_bottom = (base.bottom - px(24)).clamp(left_top + px(380), work.bottom - margin);
+    let friends_pad = if avoid_friends {
+        ((base.height() as f32) * 0.065).round() as i32
+    } else {
+        0
+    };
+    let left_bottom = (side_bottom - friends_pad).max(left_top + px(300));
 
     let left_x = if base.left - left_w - margin >= work.left {
         base.left - left_w - margin
@@ -385,13 +395,13 @@ pub fn compute_overlay_layout(
 
     let left = WindowRect {
         left: left_x,
-        top: side_top,
+        top: left_top,
         right: left_x + left_w,
-        bottom: side_bottom,
+        bottom: left_bottom,
     };
     let right = WindowRect {
         left: right_x,
-        top: side_top,
+        top: right_top,
         right: right_x + right_w,
         bottom: side_bottom,
     };
@@ -420,5 +430,229 @@ pub fn compute_overlay_layout(
         right,
         badges,
         scale,
+    }
+}
+
+/// 记牌器最小化为 Firestone 风格的 56×56 圆形悬浮徽标
+pub fn minimized_rect(anchor: WindowRect, left: bool, scale: f32) -> WindowRect {
+    let size = (56.0 * scale).round() as i32;
+    let x = if left { anchor.left } else { anchor.right - size };
+    let y = anchor.top + (6.0 * scale).round() as i32;
+    WindowRect {
+        left: x,
+        top: y,
+        right: x + size,
+        bottom: y + size,
+    }
+}
+
+/// 独立奥秘助手浮窗默认位置（对齐 Firestone：居中偏右上方，避开对手手牌）
+pub fn secrets_layout(hs: Option<HearthstoneWindow>, right_bar: WindowRect, scale: f32, content_dip_h: f32) -> WindowRect {
+    let base = hs.filter(|h| !h.is_minimized).map(|h| h.client).unwrap_or_else(primary_work_area);
+    let w = (227.0 * scale).round() as i32;
+    let h = (content_dip_h.clamp(56.0, 260.0) * scale).round() as i32;
+    let margin = (12.0 * scale).round() as i32;
+    let x = (base.left + (base.width() as f32 * 0.56) as i32)
+        .min(right_bar.left - w - margin)
+        .max(base.left + margin);
+    let y = base.top + (base.height() as f32 * 0.055) as i32;
+    WindowRect {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
+}
+
+/// 独立回合计时器浮窗默认位置（对齐 Firestone：右侧中部偏左）
+pub fn timer_layout(hs: Option<HearthstoneWindow>, right_bar: WindowRect, scale: f32) -> WindowRect {
+    let base = hs.filter(|h| !h.is_minimized).map(|h| h.client).unwrap_or_else(primary_work_area);
+    let w = (164.0 * scale).round() as i32;
+    let h = (92.0 * scale).round() as i32;
+    let margin = (12.0 * scale).round() as i32;
+    let x = (right_bar.left - w - margin).max(base.left + margin);
+    let y = base.top + (base.height() - h) / 2;
+    WindowRect {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
+}
+
+/// 独立圆形计数器默认位置（我方位于右下角英雄/牌库旁，对手位于左上角英雄/对手栏旁）
+pub fn counters_layout(
+    hs: Option<HearthstoneWindow>,
+    left_bar: WindowRect,
+    right_bar: WindowRect,
+    scale: f32,
+    is_opp: bool,
+    dip_w: f32,
+    dip_h: f32,
+) -> WindowRect {
+    let base = hs.filter(|h| !h.is_minimized).map(|h| h.client).unwrap_or_else(primary_work_area);
+    let w = (dip_w.max(60.0) * scale).round() as i32;
+    let h = (dip_h.max(64.0) * scale).round() as i32;
+    let margin = (14.0 * scale).round() as i32;
+    let (x, y) = if is_opp {
+        let x = (left_bar.right + margin).max(base.left + margin);
+        let y = base.top + (base.height() as f32 * 0.14) as i32;
+        (x, y)
+    } else {
+        let x = (right_bar.left - w - margin).max(base.left + margin);
+        let y = base.top + (base.height() as f32 * 0.72) as i32;
+        (x, y)
+    };
+    WindowRect {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
+}
+
+pub fn shift_rect(rect: WindowRect, dx: i32, dy: i32) -> WindowRect {
+    WindowRect {
+        left: rect.left + dx,
+        top: rect.top + dy,
+        right: rect.right + dx,
+        bottom: rect.bottom + dy,
+    }
+}
+
+/// 奥秘助手最小化为 48×48 圆形 `?` 徽标
+pub fn secrets_minimized_rect(anchor: WindowRect, scale: f32) -> WindowRect {
+    let size = (crate::ui::render::theme::SECRETS_MIN_SIZE * scale).round() as i32;
+    WindowRect {
+        left: anchor.right - size,
+        top: anchor.top,
+        right: anchor.right,
+        bottom: anchor.top + size,
+    }
+}
+
+/// 战场入场顺序角标覆盖层（直接对齐游戏客户区，与分辨率无关）
+pub fn board_order_layout(hs: Option<HearthstoneWindow>) -> Option<(WindowRect, f32)> {
+    let h = hs.filter(|w| !w.is_minimized && w.client.width() >= 640 && w.client.height() >= 480)?;
+    let scale = (h.client.height() as f32 / 1050.0).clamp(0.85, 2.8);
+    Some((h.client, scale))
+}
+
+/// 局内发现/抉择 3 选 1 候选下方标签位置
+pub fn discover_layout(client: WindowRect, n: usize) -> (WindowRect, f32) {
+    let height = client.height() as f32;
+    let center = client.left + client.width() / 2;
+    let pitch = height * if n >= 4 { 0.26 } else { 0.30 };
+    let span = (pitch * n as f32).min(client.width() as f32 * 0.90);
+    let scale = (height / 1050.0).clamp(0.85, 2.8);
+    let top = client.top + (height * 0.655).round() as i32;
+    let half = (span / 2.0).round() as i32;
+    (
+        WindowRect {
+            left: center - half,
+            right: center + half,
+            top,
+            bottom: top + (scale * 42.0).round() as i32,
+        },
+        scale,
+    )
+}
+
+/// 非标准资源上限角标默认位置（计时器上方居中偏右）
+pub fn max_resources_layout(
+    hs: Option<HearthstoneWindow>,
+    right_bar: WindowRect,
+    scale: f32,
+    dip_w: f32,
+    dip_h: f32,
+) -> WindowRect {
+    let base = hs.filter(|h| !h.is_minimized).map(|h| h.client).unwrap_or_else(primary_work_area);
+    let w = (dip_w.max(84.0) * scale).round() as i32;
+    let h = (dip_h.max(26.0) * scale).round() as i32;
+    let margin = (12.0 * scale).round() as i32;
+    let x = (right_bar.left - w - margin).max(base.left + margin);
+    let y = base.top + (base.height() as f32 * 0.39) as i32;
+    WindowRect {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
+}
+
+/// 独立任务进度浮窗默认位置（左上角对手栏右侧）
+pub fn quests_layout(
+    hs: Option<HearthstoneWindow>,
+    left_bar: WindowRect,
+    scale: f32,
+    dip_w: f32,
+    dip_h: f32,
+) -> WindowRect {
+    let base = hs.filter(|h| !h.is_minimized).map(|h| h.client).unwrap_or_else(primary_work_area);
+    let w = (dip_w * scale).round() as i32;
+    let h = (dip_h * scale).round() as i32;
+    let margin = (12.0 * scale).round() as i32;
+    let x = (left_bar.right + margin).min(base.right - w - margin).max(base.left + margin);
+    let y = base.top + (base.height() as f32 * 0.28) as i32;
+    WindowRect { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+/// 竞技场当前轮次战绩浮窗默认位置（右侧记牌器左上方）
+pub fn arena_session_layout(
+    hs: Option<HearthstoneWindow>,
+    right_bar: WindowRect,
+    scale: f32,
+    dip_w: f32,
+    dip_h: f32,
+) -> WindowRect {
+    let base = hs.filter(|h| !h.is_minimized).map(|h| h.client).unwrap_or_else(primary_work_area);
+    let w = (dip_w * scale).round() as i32;
+    let h = (dip_h * scale).round() as i32;
+    let margin = (12.0 * scale).round() as i32;
+    let x = (right_bar.left - w - margin).max(base.left + margin);
+    let y = base.top + (base.height() as f32 * 0.06) as i32;
+    WindowRect { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+/// 零内存读取方案：将炉石客户区底部手牌扇形坐标映射到 `my_hand[0..n]` 槽位索引
+pub fn player_hand_slot_at(client: WindowRect, n: usize, cursor_x: i32, cursor_y: i32) -> Option<usize> {
+    if n == 0 || client.width() < 640 || client.height() < 480 {
+        return None;
+    }
+    let h = client.height() as f32;
+    let cy = (cursor_y - client.top) as f32;
+    // 炉石我方手牌位于客户区底部 84%~100%（悬停抬起略高，取 83.5%~100%）
+    if cy < h * 0.835 || cy > h {
+        return None;
+    }
+    let cx = (cursor_x - client.left) as f32;
+    let center = client.width() as f32 * 0.5 - 0.036 * h;
+    let span = (h * (0.118 * n as f32).min(0.49)).min(client.width() as f32 * 0.68);
+    let left = center - span * 0.5;
+    if cx < left || cx >= left + span {
+        return None;
+    }
+    let slot = (((cx - left) / span) * n as f32).floor() as usize;
+    (slot < n).then_some(slot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_hand_hover_maps_bottom_fan() {
+        let client = WindowRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        assert_eq!(player_hand_slot_at(client, 5, 920, 500), None);
+        assert_eq!(player_hand_slot_at(client, 0, 920, 1020), None);
+        let mid = player_hand_slot_at(client, 5, 920, 1020);
+        assert_eq!(mid, Some(2));
+        assert!(player_hand_slot_at(client, 5, 700, 1020).is_some_and(|i| i < 2));
+        assert!(player_hand_slot_at(client, 5, 1140, 1020).is_some_and(|i| i > 2));
     }
 }

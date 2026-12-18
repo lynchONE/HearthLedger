@@ -3,11 +3,13 @@
 
 mod ai;
 mod carddb;
+mod collection;
 mod config;
 mod counters;
 mod deck_events;
 mod deck_order;
 mod gamestate;
+mod history;
 mod logwatch;
 mod match_info;
 mod ocr;

@@ -116,20 +116,22 @@ fn graveyard_follows_the_entity_but_deaths_are_cumulative() {
         ],
     );
     let mut s = tr.snapshot(&db);
+    s.table.options.graveyard = true;
     assert_eq!(s.graveyard(true).len(), 2);
     assert_eq!(s.graveyard(false).len(), 1);
     assert_eq!(s.opp_stats.progress.boars, 1);
     s.apply_options(&Options {
+        graveyard: true,
         hide_grave_generated: true,
         ..Default::default()
     });
     assert_eq!(s.graveyard(true).len(), 1);
     p.send(&mut tr, &db, &["TAG_CHANGE Entity=20 tag=ZONE value=PLAY"]);
-    assert_eq!(tr.snapshot(&db).graveyard(true).len(), 1);
+    assert_eq!(tr.snapshot(&db).opp_graveyard.len(), 1);
     p.send(&mut tr, &db, &["TAG_CHANGE Entity=20 tag=ZONE value=GRAVEYARD"]);
     assert_eq!(tr.snapshot(&db).opp_stats.progress.boars, 2);
     p.send(&mut tr, &db, &["CREATE_GAME"]);
-    assert!(tr.snapshot(&db).graveyard(true).is_empty());
+    assert!(tr.snapshot(&db).opp_graveyard.is_empty());
     assert_eq!(tr.snapshot(&db).opp_stats.progress.boars, 0);
 }
 

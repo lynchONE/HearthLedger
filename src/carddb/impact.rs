@@ -40,6 +40,7 @@ impl Impact {
     pub fn lines(&self) -> usize {
         self.groups.iter().map(|g| 1 + g.hits.len().max(1)).sum()
     }
+    #[cfg(test)]
     pub fn matches(&self, zone: Zone, entity: i32, id: &str) -> bool {
         self.groups.iter().flat_map(|g| &g.hits).any(|h| {
             h.zone == zone

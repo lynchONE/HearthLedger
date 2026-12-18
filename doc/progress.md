@@ -1,5 +1,45 @@
 # HearthLedger 炉石传说原生 Windows 记牌器 - 开发进展文档
 
+## 2026-12-18 Firestone 深度对齐（第一至四批全部已完成）
+
+- **第一批（已完成并通过验收）**：
+  - **位置与折叠持久化 + 最小化拖拽**：`src/config.rs` 新增 `widget_offsets`、`left_folded`、`right_folded`；`src/ui/overlays.rs` 在 `WM_EXITSIZEMOVE` 与分区折叠时发送 `WM_APP_PERSIST_LAYOUT` 自动落盘，并在启动时恢复；最小化圆形徽标（左/右/奥秘助手）支持区分拖动（>5px 进入 `HTCAPTION` 拖拽并独立保存 `*_min` 偏移）与单击还原；新增「重置所有浮窗位置」按钮与托盘菜单项。
+  - **战场入场顺序角标**：新增 `OverlayKind::BoardOrder` 与 `render_board_order`（`22×22` 圆形角标，己方冰蓝 `#9fb6d7`、敌方金色 `#ffb948`，按全局亡语结算顺序列 `1/2/3...`，椭圆并集 GDI 裁剪、全程鼠标穿透）。
+  - **对手手牌迷你子徽章**：在次圆边缘新增 `13×13` 子徽章（右下衍生礼盒 / 效果抽牌箭头，左下锻造锤 / 同源生成序号 `1..9`），同步扩展 GDI 裁剪区域。
+  - **卡行细节与附魔源牌原画**：`Entity` / `DeckCardView` 新增基础费用/身材、被反制（`COUNTERED`）、偷取（`original_owner != controller`）、`art_override`（附加效果 `e\d*` 自动映射源牌，如 `TTN_850e1` → `TTN_850` 海拉）与 `sub_card`；支持手牌 `(+A/+H)` 增益后缀、法力块底部减费绿/涨费红指示条、`30 DIP` 变形缩进子行（含 L 形连接线）、偷取面罩与反制禁止双框徽章，以及标题栏手牌/牌库计数方框悬停提示（`recap:`）。
+  - **交互与视觉细节**：法力/徽章数字改用 `Georgia` 衬线字体（中文自动回退微软雅黑）；复制套牌输出完整炉石分享文本（`### 卡组名 / # 职业：... / # 模式：... / 代码`）；导入按钮调用 `DashboardManager::open_tab("deck")` 直达卡组页并聚焦输入框；奥秘助手支持最小化为 `48×48` 深紫圆形 `?` 徽标；新增直播/录屏隐藏（`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`）。
+  - **零内存读取三项合规替代**：① 游戏内底部手牌悬停联动高亮（`player_hand_slot_at` 扇形几何映射，不弹冗余预览）；② 好友列表左下角避让（预留 `6.5%` 底部安全边距 + `Ctrl+Shift+F` 临时显隐对手栏）；③ 新增 `src/collection.rs` 本地收藏 JSON 导入（`data/collection.json`，兼容 Firestone/HSReplay/HDT 格式，缺失牌标示 `DimKind::Missing`）。
+  - **验收结果**：`node --check` 通过、`cargo test` **89 项全部通过**（0 失败，22 项按需忽略）、`cargo test tracker_images -- --ignored` 零警告通过（新增 `right-feat`、`secrets-min`、`board-order` 等 PNG 并逐张人工核验）。
+- **第二批（已完成并通过验收）**：
+  - **独立浮窗缩放与不透明度**：`src/config.rs` 新增 `widget_scales`（`0.6 ~ 1.5`）与 `widget_opacities`（`0.4 ~ 1.0`），覆盖 `right`、`left`、`secrets`、`counters`、`timer`、`opp_hand` 6 类浮窗；左右记牌器缩放时保持外侧锚边贴齐；主面板「悬浮窗设置」新增可折叠微调区及「恢复统一缩放与不透明度」按钮。
+  - **非标准资源上限角标**：`PlayerMeta` 新增 `MAXRESOURCES` 解析，`GameSnapshot` 暴露 `my_max_mana_cap` / `opp_max_mana_cap` / `my_hero_max_hp` / `opp_hero_max_hp`；新增 `OverlayKind::MaxResources` 与 `render_max_resources`，仅当最大法力 ≠ 10 或最大生命 ≠ 30 时显示可拖拽胶囊角标（圆角矩形并集裁剪）。
+  - **局内发现 3 选 1 提示与额外分区/可见性开关**：`src/deck_order.rs` 跟踪全部己方 `ChoiceType=GENERAL` 发现/抉择并在 `DebugPrintEntitiesChosen` / `SendChoices` 时清空；右侧记牌器新增 `发现候选` 区（槽位 7），`Badges` 浮窗在发现进行时于候选卡下方显示 `牌库 ×N · 手牌 ×M · 已出 ×K`；`其他` 区支持 `show_generated_separate_zone` 按 `原牌` / `衍生 / 生成` 分段；新增 `hide_opp_in_mulligan`（未指定对手卡组时默认换牌隐藏左栏）与 `close_on_game_end`（关闭时保留终局快照直至新局或退出游戏）。
+  - **本地战绩历史与标题栏胜率条**：新增 `src/history.rs`（`data/matches.json`，最多保留 5000 场），在 `record_match_finished` 自动写入，在 `recompute_snapshot_and_advice` 落盘并统计 `deck_wr` 与 `matchup_wr`；右侧记牌器标题栏下方新增 `24 DIP` 双格胜率概览条（`总计 XX% W-L | 对职业 XX% W-L`）。
+  - **悬停卡面精修与酒馆战棋换肤**：纯单卡悬停预览改为 `12 DIP` 圆角无内框柔和冰蓝外发光并配合 `CreateRoundRectRgn` 裁剪；酒馆战棋左右浮窗替换为 Firestone 深靛蓝/冰蓝扁平风格（含星级/铸币/血甲三格汇总与 `26 DIP` 商店/阵容卡条）。
+  - **最终验收结果**：`node --check` 通过、`cargo test` **91 项常规测试全部通过**（0 失败，22 项按需忽略）、`cargo test tracker_images -- --ignored` 零警告通过（共 29 张 Direct2D 渲染图，含 `discover`、`max-resources`、`bg-left`、`bg-right` 并逐张人工核验）、`cargo run -- --self-test` 全模式自检通过、`cargo build --release` 成功产出单文件 `target\release\hearthledger.exe`（**5.67 MiB**，仅余 3 条原有测试辅助方法 `dead_code` 提示，零错误）。完整总结已更新至 `README.md`（未新建额外总结文件）。
+- **第三批（已完成）**：
+  - **Firestone 细分开关与锁窗**：`src/match_info.rs` 与 `src/config.rs` 对照 `preferences.ts` 新增 14 项细粒度开关（`show_weapon_board_order`、`sort_hand_by_zone_order`、`opp_sort_hand_by_zone_order`、`show_unknown_cards`、`show_opp_turn_draw`、`show_opp_buff_in_hand`、`show_opp_seq_info`、`highlight_related_cards`、`secrets_go_to_bottom`、`use_enchantment_name`、`show_opp_attack_counter`、`opp_group_by_zone`、`opp_darken_used_cards`、`group_same_cards_together`、`disabled_counters`）以及 `lock_widgets`（禁止拖拽标题栏与最小化圆标）、`show_quests_widget`、`show_arena_session_widget`、`board_order` 独立缩放与不透明度。
+  - **独立任务与竞技场轮次浮窗**：新增 `OverlayKind::Quests`（最多 4 条未完成任务进度条，默认关闭）与 `OverlayKind::ArenaSession`（当前竞技场轮次胜负 + 最近 6 场对手职业红绿圆点，自动逆序推算至 12 胜或 3 负边界），均支持持久化拖拽偏移与锁定。
+  - **扩展机制独立圆形计数器**：`src/counters/progress.rs` 新增连击牌、他职业牌（联动 `power.rs` 英雄职业）、地标使用次数、己方回合掉血、无界空宇计数（`GDB_142`）；`stats.rs` 将元素连击（13）、连击牌（14）、他职业牌（15）、无界空宇（16）、回合自残（17）、地标使用（18）、消耗尸体（19）提升为独立圆形卡图徽章，上限增至 10 并支持按槽位隐藏。
+- **第四批（已完成并通过最终验收）**：
+  - **战绩统计工作台**：`src/history.rs` 新增 `arena_session_summary`、`delete_by_timestamp`、`stats_json`；`local_api.rs` 新增 `GET /api/history` 与 `delete_history_item`；`dashboard.html` 新增第 6 栏 `▤ 战绩统计`（模式/套牌筛选、4 项 KPI、套牌胜率排行与一键加载/复制、11 职业对阵胜率网格、最近 50 场明细与 CSV 复制导出）。
+  - **捕获卡组目录与发现选取率联动**：「卡组与任务」页展示 `Decks.log` 自动捕获的 `known_decks`（一键加载/设为对手/复制）；竞技场实战中 `current_choices` 自动联动 `pick_stats` 在发现卡片下方追加 `选取 XX.X%`。
+  - **双主题切换、脱敏配置导入导出与 0 警告**：`dashboard.html` 新增「炉石暗金 / Firestone 深蓝冰蓝」切换；新增 `reset_firestone_defaults`（保留密钥与任务）、`export_config`（强制清空 `api_key`）、`import_config`；为原有 3 条测试辅助方法（`Impact::matches`、`GameSnapshot::clock_text`、`OpponentHandCard::age`）补全 `#[cfg(test)]`。
+  - **最终验收结果**：`node --check` 通过、`cargo test` **91 项通过，0 失败**（22 项按需忽略）、`cargo test tracker_images -- --ignored` 零警告通过（共 32 张 Direct2D 渲染图，含 `quests-widget`、`arena-session`、`counters-ext`、`discover` 并已核验，顺手放宽任务浮窗名称截断至 13）、`cargo run -- --self-test` 通过、`cargo build --release` 成功产出 `target\release\hearthledger.exe`（**5.82 MiB**，**0 错误、0 警告**）。
+
+## 2026-12-18 对照 Firestone 1:1 重构记牌器（已完成）
+
+- **阶段 1（已完成）**：对照 Firestone 开源版本 `0a30f06`（`decktracker-theme.scss` 与各 overlay 组件）及本机渲染截图完成全量差异核对，确认采用「纯原生 Direct2D + 全套独立悬浮组件 + 默认严格纯净 Firestone（增强项保留于设置可选）」方案。
+- **阶段 2（已完成）**：扩展 `src/match_info.rs` 对齐 Firestone 默认配置（默认宽度 `227 DIP`、按稀有度着色的法力块、按区域分组、已用区变暗、独立奥秘助手/计数器/回合计时器；默认关闭单抽概率列、内置法力条、独立战场区与对手预测，均保留可选开关）；新增双方累计/当前回合计时状态；在 `src/carddb/tiles.rs` 过滤官方洋红占位图并预生成 `16×4` 模糊暗化延展条；在 `src/ui/tracker.rs` 新增最小化圆标、奥秘助手、回合计时器与圆形计数器默认布局；`Cargo.toml` 启用剪贴板特性用于一键复制卡组代码；`cargo check --tests` 编译通过。
+- **阶段 3–5（已完成）**：
+  - 新增 `src/ui/render/theme.rs`：精确复刻 Firestone `0a30f06` `decktracker-theme.scss` 色板（`#07081f` / `#101530` / `#1f2142` / `#303352` / `#5a5f87` / `#9fb6d7` / `#ffe3ba` / `#ffb948`）、26 DIP 固定行高记牌条（稀有度整块法力块、左侧模糊延展底图 + 右侧渐隐卡图、8 向 `1px` `#181818` 描边卡名、`23×23` 冰蓝双层边框状态徽章、暖金/青色关联高亮、已用/排除变暗蒙层）与矢量图标。
+  - 重构 `src/ui/render/decks.rs`、`table.rs`、`stats.rs`：实现左右同构 `30 DIP` 控制栏（字标 + 设置/最小化/关闭）、`30 DIP` 标题栏（套牌名 + 一键复制/导入 + 双 `60×30` 手牌/牌库计数方框）、死亡骑士符文栏、Firestone 区域结构（当前效果 / 牌库中[含牌库顶/牌库中/牌库底左对齐子标题] / 手牌中 / 可选战场 / 其他 / 可选墓地）与统一平滑滚动容器（支持 `group_by_zone` 合并模式）。
+  - 新增 `src/ui/render/widgets.rs` 并扩展 `src/ui/overlays.rs`、`src/ui/mod.rs`、`src/ui/tray.rs`：禁用 Win11 默认圆角与灰边，实现最小化 `56×56` 圆形悬浮徽标、独立奥秘助手浮窗（职业彩边 + 已排除沉底变暗 + 滚动 + 关闭）、独立回合计时器浮窗（当前回合/总时长/双方用时/75 秒烧绳条）、独立圆形计数器与场攻徽章（椭圆+胶囊 GDI 裁剪、空隙透明穿透）、顶部双圆叠加对手手牌标记、冰蓝微光卡面预览与拖动偏移记忆。
+  - 同步更新 `src/ui/dashboard.html` 与 `src/ui/local_api.rs` 设置项（宽 200~440 DIP，默认 227 DIP，含全部 Firestone 开关及可选增强开关）。
+- **阶段 6（已完成）**：
+  - 通过 22 张 Direct2D 渲染图（`tracker_images`）逐张视觉验收并完成二轮细节打磨：使用 `ID2D1Layer` + 线性渐变透明度蒙版实现卡图与左侧模糊延展底图无缝融合（并将 18% 暗化蒙层一并放入蒙版层内消除明暗跳变）、标题栏改为单像素分割线、实现中英文混排加权截断、微调对手手牌次圆偏移避免文字被遮挡、无费用附加效果隐藏问号。
+  - 验收结果：`node --check` 语法通过、`cargo test` **88 项常规测试全部通过**（22 项按需忽略）、`cargo test tracker_images -- --ignored` 通过、`cargo run -- --self-test` 全模式自检通过、`cargo build --release` 成功产出单文件 `target\release\hearthledger.exe`（**5.44 MiB**，非测试构建仅余 3 条原有 `#[cfg(test)]` 辅助方法的 `dead_code` 提示，零错误）。已将完整总结更新至 `README.md`（未新建额外总结文件）。
+
 ## 2026-12-16 移除回合教练
 
 - 移除对局打法分析、自动请求、追问窗口和对应快捷键。旧配置中的回合分析开关不再生效。

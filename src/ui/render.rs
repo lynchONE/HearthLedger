@@ -39,11 +39,23 @@ pub struct D2dResources {
     pub font_small_wrap: IDWriteTextFormat,
     pub font_center_bold: IDWriteTextFormat,
     pub font_right: IDWriteTextFormat,
+    // Firestone 记牌器专用字号
+    pub font_mana: IDWriteTextFormat,
+    pub font_card_fs: IDWriteTextFormat,
+    pub font_title_fs: IDWriteTextFormat,
+    pub font_zone: IDWriteTextFormat,
+    pub font_zone_left: IDWriteTextFormat,
+    pub font_badge_num: IDWriteTextFormat,
+    pub font_wordmark: IDWriteTextFormat,
+    pub font_right_fs: IDWriteTextFormat,
+    pub font_tiny_center: IDWriteTextFormat,
 }
 
 /// 单个悬浮窗持有的 GPU 卡牌原画位图缓存与异步触发器
 pub mod decks;
 mod impact;
+pub mod theme;
+pub mod widgets;
 pub struct TileRenderer<'a> {
     pub bitmaps: &'a mut HashMap<String, ID2D1Bitmap>,
     pub cache: &'a Arc<TileCache>,
@@ -66,22 +78,30 @@ impl D2dResources {
             let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|e| format!("初始化 DirectWrite 字体引擎失败: {}", e))?;
 
-            let make_fmt = |size: f32, weight, align, valign, wrap| -> Result<IDWriteTextFormat, String> {
-                let fmt = dwrite_factory
-                    .CreateTextFormat(
-                        w!("Microsoft YaHei UI"),
-                        None,
-                        weight,
-                        DWRITE_FONT_STYLE_NORMAL,
-                        DWRITE_FONT_STRETCH_NORMAL,
-                        size,
-                        w!("zh-CN"),
-                    )
-                    .map_err(|e| format!("创建微软雅黑字体格式失败: {}", e))?;
-                let _ = fmt.SetTextAlignment(align);
-                let _ = fmt.SetParagraphAlignment(valign);
-                let _ = fmt.SetWordWrapping(wrap);
-                Ok(fmt)
+            let make_fmt_family =
+                |family: PCWSTR, size: f32, weight, align, valign, wrap| -> Result<IDWriteTextFormat, String> {
+                    let fmt = dwrite_factory
+                        .CreateTextFormat(
+                            family,
+                            None,
+                            weight,
+                            DWRITE_FONT_STYLE_NORMAL,
+                            DWRITE_FONT_STRETCH_NORMAL,
+                            size,
+                            w!("zh-CN"),
+                        )
+                        .map_err(|e| format!("创建字体格式失败: {}", e))?;
+                    let _ = fmt.SetTextAlignment(align);
+                    let _ = fmt.SetParagraphAlignment(valign);
+                    let _ = fmt.SetWordWrapping(wrap);
+                    Ok(fmt)
+                };
+            let make_fmt = |size: f32, weight, align, valign, wrap| {
+                make_fmt_family(w!("Microsoft YaHei UI"), size, weight, align, valign, wrap)
+            };
+            // 对齐 Firestone 数字衬线风格（Passion One / Belwe 风格近似）：英文与数字使用 Georgia，中文自动回退微软雅黑
+            let make_num_fmt = |size: f32, weight, align, valign, wrap| {
+                make_fmt_family(w!("Georgia"), size, weight, align, valign, wrap)
             };
 
             Ok(Self {
@@ -149,6 +169,69 @@ impl D2dResources {
                     DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                     DWRITE_WORD_WRAPPING_NO_WRAP,
                 )?,
+                font_mana: make_num_fmt(
+                    15.5,
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                    DWRITE_WORD_WRAPPING_NO_WRAP,
+                )?,
+                font_card_fs: make_fmt(
+                    12.6,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                    DWRITE_WORD_WRAPPING_NO_WRAP,
+                )?,
+                font_title_fs: make_fmt(
+                    13.2,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                    DWRITE_WORD_WRAPPING_NO_WRAP,
+                )?,
+                font_zone: make_fmt(
+                    13.6,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                    DWRITE_WORD_WRAPPING_NO_WRAP,
+                )?,
+                font_zone_left: make_fmt(
+                    12.5,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                    DWRITE_WORD_WRAPPING_NO_WRAP,
+                )?,
+                font_badge_num: make_num_fmt(
+                    13.0,
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                    DWRITE_WORD_WRAPPING_NO_WRAP,
+                )?,
+                font_wordmark: make_fmt(
+                    10.5,
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                    DWRITE_WORD_WRAPPING_NO_WRAP,
+                )?,
+                font_right_fs: make_fmt(
+                    11.2,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    DWRITE_TEXT_ALIGNMENT_TRAILING,
+                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                    DWRITE_WORD_WRAPPING_NO_WRAP,
+                )?,
+                font_tiny_center: make_num_fmt(
+                    10.5,
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                    DWRITE_WORD_WRAPPING_NO_WRAP,
+                )?,
                 _dwrite_factory: dwrite_factory,
             })
         }
@@ -197,6 +280,7 @@ fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
 }
 
 /// 炉石各职业标志性旗帜主色（使用客户端职业配色）
+#[allow(dead_code)]
 fn class_banner_colors(class_id: &str) -> (D2D1_COLOR_F, D2D1_COLOR_F) {
     match class_id.to_uppercase().as_str() {
         "HUNTER" => (rgba(32, 78, 44, 1.0), rgba(18, 42, 26, 1.0)),
@@ -327,6 +411,7 @@ fn stroke_round_rect(
     }
 }
 
+#[allow(dead_code)]
 fn draw_gold_divider(rt: &ID2D1RenderTarget, x1: f32, y: f32, x2: f32) {
     if let Some(b) = linear_brush(
         rt,
@@ -397,6 +482,7 @@ fn draw_text_shadow(
     draw_text(rt, fmt, text, x, y, w, h, color);
 }
 
+#[allow(dead_code)]
 fn rarity_color(rarity: &str) -> D2D1_COLOR_F {
     match rarity.to_uppercase().as_str() {
         "LEGENDARY" => rgba(251, 168, 28, 1.0), // 传说橙金
@@ -448,6 +534,7 @@ fn get_card_tile_bitmap<'a>(
 }
 
 /// 炉石酒馆双层古铜烫金底板 + 职业旗帜顶栏 + 右上角原生可点击 `×` 关闭按钮
+#[allow(dead_code)]
 fn draw_tavern_chrome(
     rt: &ID2D1RenderTarget,
     res: &D2dResources,
@@ -509,6 +596,7 @@ fn draw_tavern_chrome(
     );
 }
 
+#[allow(dead_code)]
 fn draw_stat_pills(
     rt: &ID2D1RenderTarget,
     res: &D2dResources,
@@ -545,37 +633,36 @@ pub fn render_left_overlay(
     }
     unsafe {
         rt.BeginDraw();
-        rt.Clear(Some(&rgba(20, 13, 15, 1.0)));
+        rt.Clear(Some(&theme::c7()));
     }
 
-    let header_h = 42.0;
-    let (hc1, hc2) = class_banner_colors(&snap.opp_class);
-    draw_tavern_chrome(
-        rt,
-        res,
-        width,
-        height,
-        header_h,
-        hc1,
-        hc2,
-        rgba(218, 172, 76, 0.85),
-    );
+    // Firestone 深蓝/冰蓝扁平战棋面板
+    let header_h = 36.0;
+    theme::fill_rect(rt, 0.0, 0.0, width, height, theme::c7());
+    theme::stroke_rect(rt, 0.0, 0.0, width, height, 1.0, theme::c1());
+    theme::fill_rect(rt, 0.0, 0.0, width, header_h, theme::c6());
+    theme::draw_line(rt, (0.0, header_h - 0.5), (width, header_h - 0.5), 1.0, theme::c1());
+    // 右上角 × 关闭
+    let cx = width - 19.0;
+    let cy = header_h * 0.5;
+    theme::draw_line(rt, (cx - 4.5, cy - 4.5), (cx + 4.5, cy + 4.5), 1.5, theme::c1());
+    theme::draw_line(rt, (cx - 4.5, cy + 4.5), (cx + 4.5, cy - 4.5), 1.5, theme::c1());
 
-    let pad = 11.0;
+    let pad = 8.0;
     let inner_w = width - pad * 2.0;
-    let mut y = header_h + 10.0;
-    let footer_h = 26.0;
+    let mut y = header_h + 8.0;
+    let footer_h = 24.0;
 
     if snap.mode == GameMode::Battlegrounds {
-        draw_text_shadow(
+        draw_text(
             rt,
-            &res.font_title,
+            &res.font_title_fs,
             "酒馆战棋 · 对手情报",
             pad,
-            5.0,
+            0.0,
             inner_w - 30.0,
-            32.0,
-            rgba(253, 230, 138, 1.0),
+            header_h,
+            theme::c1(),
         );
         if snap.bg_opponents.is_empty() {
             draw_text(
@@ -586,38 +673,25 @@ pub fn render_left_overlay(
                 y + 8.0,
                 inner_w,
                 140.0,
-                rgba(196, 174, 152, 0.95),
+                theme::c2(),
             );
         } else {
             for opp in &snap.bg_opponents {
-                let card_h = 66.0 + (opp.last_board.len().min(4) as f32) * 21.0;
+                let card_h = 56.0 + (opp.last_board.len().min(4) as f32) * 19.0;
                 if y + card_h > height - footer_h - 4.0 {
                     break;
                 }
-                fill_grad_round_rect(
+                theme::fill_rect(rt, pad, y, inner_w, card_h, theme::c6());
+                theme::stroke_rect(rt, pad, y, inner_w, card_h, 1.0, theme::c3());
+                draw_text(
                     rt,
-                    pad,
-                    y,
-                    inner_w,
-                    card_h,
-                    7.0,
-                    rgba(40, 27, 30, 0.96),
-                    rgba(26, 17, 20, 0.96),
-                    false,
-                );
-                stroke_round_rect(rt, pad, y, inner_w, card_h, 7.0, 1.0, rgba(212, 167, 86, 0.45));
-                draw_text_shadow(
-                    rt,
-                    &res.font_section,
-                    &format!(
-                        "{} · {}本 {}流",
-                        opp.hero_name, opp.tech_level, opp.dominant_tribe
-                    ),
-                    pad + 10.0,
-                    y + 5.0,
-                    inner_w - 20.0,
-                    22.0,
-                    rgba(253, 224, 118, 1.0),
+                    &res.font_title_fs,
+                    &format!("{} · {}本 {}流", opp.hero_name, opp.tech_level, opp.dominant_tribe),
+                    pad + 8.0,
+                    y + 4.0,
+                    inner_w - 16.0,
+                    20.0,
+                    theme::gold(),
                 );
                 draw_text(
                     rt,
@@ -626,13 +700,13 @@ pub fn render_left_overlay(
                         "血甲 {}+{} | 战力 {} | 三连 {} (T{})",
                         opp.health, opp.armor, opp.estimated_power, opp.triples, opp.last_seen_turn
                     ),
-                    pad + 10.0,
-                    y + 28.0,
-                    inner_w - 20.0,
-                    20.0,
-                    rgba(147, 197, 253, 1.0),
+                    pad + 8.0,
+                    y + 24.0,
+                    inner_w - 16.0,
+                    18.0,
+                    theme::c1(),
                 );
-                let mut my = y + 51.0;
+                let mut my = y + 44.0;
                 for m in opp.last_board.iter().take(4) {
                     let kw = if m.keywords.is_empty() {
                         String::new()
@@ -643,33 +717,33 @@ pub fn render_left_overlay(
                         rt,
                         &res.font_small,
                         &format!("• {} {}/{}{}", m.name, m.attack, m.health, kw),
-                        pad + 12.0,
+                        pad + 10.0,
                         my,
-                        inner_w - 20.0,
-                        20.0,
-                        rgba(250, 240, 224, 0.96),
+                        inner_w - 16.0,
+                        18.0,
+                        theme::rgb(theme::CARD_NAME_HEX, 0.96),
                     );
-                    my += 21.0;
+                    my += 19.0;
                 }
-                y += card_h + 8.0;
+                y += card_h + 6.0;
             }
         }
     }
 
-    draw_gold_divider(rt, 8.0, height - footer_h, width - 8.0);
+    theme::draw_line(rt, (0.0, height - footer_h), (width, height - footer_h), 1.0, theme::c4());
     draw_text(
         rt,
         &res.font_small,
         if click_through {
-            "鼠标穿透已开 (Ctrl+Shift+T 关闭)"
+            "鼠标穿透已开 (Ctrl+Shift+T)"
         } else {
             "点右上角 × 关闭 · 拖顶栏移动"
         },
         pad,
-        height - footer_h + 2.0,
+        height - footer_h,
         inner_w,
-        footer_h - 3.0,
-        rgba(180, 158, 140, 0.92),
+        footer_h,
+        theme::c2(),
     );
 
     unsafe { rt.EndDraw(None, None) }
@@ -689,239 +763,192 @@ pub fn render_right_overlay(
     }
     unsafe {
         rt.BeginDraw();
-        rt.Clear(Some(&rgba(20, 13, 15, 1.0)));
+        rt.Clear(Some(&theme::c7()));
     }
 
-    let header_h = 42.0;
-    let (hc1, hc2) = class_banner_colors(&snap.my_class);
-    draw_tavern_chrome(
-        rt,
-        res,
-        width,
-        height,
-        header_h,
-        hc1,
-        hc2,
-        rgba(218, 172, 76, 0.85),
-    );
+    // Firestone 深蓝/冰蓝扁平战棋面板
+    let header_h = 36.0;
+    theme::fill_rect(rt, 0.0, 0.0, width, height, theme::c7());
+    theme::stroke_rect(rt, 0.0, 0.0, width, height, 1.0, theme::c1());
+    theme::fill_rect(rt, 0.0, 0.0, width, header_h, theme::c6());
+    theme::draw_line(rt, (0.0, header_h - 0.5), (width, header_h - 0.5), 1.0, theme::c1());
+    let cx = width - 19.0;
+    let cy = header_h * 0.5;
+    theme::draw_line(rt, (cx - 4.5, cy - 4.5), (cx + 4.5, cy + 4.5), 1.5, theme::c1());
+    theme::draw_line(rt, (cx - 4.5, cy + 4.5), (cx + 4.5, cy - 4.5), 1.5, theme::c1());
 
-    let pad = 11.0;
+    let pad = 6.0;
     let inner_w = width - pad * 2.0;
-    let footer_h = 26.0;
-
-    let draft = snap.mode == GameMode::ArenaDraft;
-    let title = if draft && snap.arena_draft.hero_class.is_empty() {
-        "竞技场 · 等待选牌".to_string()
-    } else if !snap.my_deck_name.is_empty() {
-        snap.my_deck_name.clone()
+    let footer_h = 24.0;
+    let draft = false;
+    let title = if !snap.my_name.is_empty() {
+        format!("酒馆战棋 · {}", snap.my_name)
     } else {
-        format!("我方 · {} ({})", snap.my_name, snap.my_class_cn)
+        "酒馆战棋 · 我方".to_string()
     };
-    draw_text_shadow(
+    draw_text(
         rt,
-        &res.font_title,
+        &res.font_title_fs,
         &title,
-        pad,
-        5.0,
+        pad + 2.0,
+        0.0,
         inner_w - 30.0,
-        32.0,
-        rgba(254, 236, 168, 1.0),
+        header_h,
+        theme::c1(),
     );
 
-    let mut y = header_h + 10.0;
-    // 优先显示整副牌，狭窄窗口让任务进度留在主面板。
-    let in_match = matches!(snap.mode, GameMode::ArenaMatch | GameMode::Constructed);
-    let quest_count = if draft || in_match || height < 316.0 + snap.my_deck_remaining.len() as f32 * 23.0 {
-        0
-    } else {
-        snap.quests.len().min(3)
-    };
+    let mut y = header_h + 6.0;
+    let quest_count = if height < 360.0 { 0 } else { snap.quests.len().min(2) };
     let quest_area_h = if quest_count > 0 {
-        28.0 + (quest_count as f32) * 30.0
+        22.0 + (quest_count as f32) * 26.0
     } else {
         0.0
     };
-    let deck_area_bottom = height - footer_h - quest_area_h - 6.0;
+    let deck_area_bottom = height - footer_h - quest_area_h - 4.0;
 
-    if snap.mode == GameMode::Battlegrounds {
-        let tier_txt = format!("{} 本", snap.bg_tier);
-        let gold_txt = format!("铸币 {}", snap.bg_gold);
-        let hp_txt = format!("血 {}+{}", snap.my_hero_hp, snap.my_hero_armor);
-        draw_stat_pills(
+    // 顶部三格汇总（星级 / 铸币 / 血甲）
+    let pills = [
+        (format!("{} 本", snap.bg_tier), theme::gold()),
+        (format!("铸币 {}", snap.bg_gold), rgba(0x55, 0xa8, 0xff, 1.0)),
+        (format!("血 {}+{}", snap.my_hero_hp, snap.my_hero_armor), theme::rgb(theme::WIN_GREEN, 1.0)),
+    ];
+    let pw = (inner_w - 8.0) / 3.0;
+    for (i, (txt, col)) in pills.iter().enumerate() {
+        let px = pad + i as f32 * (pw + 4.0);
+        theme::fill_rect(rt, px, y, pw, 24.0, theme::c5());
+        theme::stroke_rect(rt, px, y, pw, 24.0, 1.0, theme::c3());
+        draw_text(rt, &res.font_tiny_center, txt, px, y, pw, 24.0, *col);
+    }
+    y += 30.0;
+
+    draw_text(rt, &res.font_zone_left, "酒馆商店随从", pad + 2.0, y, inner_w, 20.0, theme::c1());
+    y += 22.0;
+    for m in &snap.bg_shop {
+        if y + theme::CARD_STEP > deck_area_bottom {
+            break;
+        }
+        let view = DeckCardView {
+            card_id: m.card_id.clone(),
+            name: m.name.clone(),
+            cost: m.tech_level,
+            rarity: "RARE".to_string(),
+            card_type: m.card_type.clone(),
+            remaining: 1,
+            total: 1,
+            ..Default::default()
+        };
+        let stat = format!("{}/{}", m.attack, m.remaining_health().max(m.health));
+        theme::draw_firestone_card(
             rt,
             res,
+            tiles,
             pad,
             y,
             inner_w,
-            &[
-                (&tier_txt, rgba(146, 94, 18, 0.85), rgba(254, 240, 138, 1.0)),
-                (&gold_txt, rgba(26, 62, 130, 0.85), rgba(191, 219, 254, 1.0)),
-                (&hp_txt, rgba(16, 92, 66, 0.85), rgba(167, 243, 208, 1.0)),
-            ],
+            theme::CARD_H,
+            &view,
+            theme::CardDrawOpts {
+                color_mana_cost: true,
+                right_tag: Some(&stat),
+                ..Default::default()
+            },
         );
-        y += 36.0;
+        y += theme::CARD_STEP;
+    }
 
-        draw_text(
-            rt,
-            &res.font_section,
-            "当前酒馆商店随从",
-            pad,
-            y,
-            inner_w,
-            20.0,
-            rgba(235, 198, 128, 1.0),
-        );
-        y += 24.0;
-        for m in &snap.bg_shop {
-            if y + 34.0 > deck_area_bottom {
+    y += 4.0;
+    if y + 40.0 < deck_area_bottom {
+        draw_text(rt, &res.font_zone_left, "我方场上阵容", pad + 2.0, y, inner_w, 20.0, theme::gold());
+        y += 22.0;
+        for m in &snap.my_board {
+            if y + theme::CARD_STEP > deck_area_bottom {
                 break;
             }
             let view = DeckCardView {
                 card_id: m.card_id.clone(),
                 name: m.name.clone(),
-                cost: m.tech_level,
-                rarity: "RARE".to_string(),
+                cost: m.tech_level.max(1),
+                rarity: if m.divine_shield { "LEGENDARY" } else { "COMMON" }.to_string(),
                 card_type: m.card_type.clone(),
                 remaining: 1,
                 total: 1,
-                draw_prob_pct: 0.0,
-                created: false,
+                ..Default::default()
             };
-            decks::row(rt, res, tiles, pad, y, inner_w, 32.0, &view, false);
-            y += 34.0;
-        }
-
-        y += 8.0;
-        if y + 48.0 < deck_area_bottom {
-            draw_text(
+            let stat = format!("{}/{}", m.attack, m.remaining_health().max(m.health));
+            theme::draw_firestone_card(
                 rt,
-                &res.font_section,
-                "我方场上阵容",
+                res,
+                tiles,
                 pad,
                 y,
                 inner_w,
-                20.0,
-                rgba(134, 239, 172, 1.0),
+                theme::CARD_H,
+                &view,
+                theme::CardDrawOpts {
+                    color_mana_cost: true,
+                    right_tag: Some(&stat),
+                    ..Default::default()
+                },
             );
-            y += 24.0;
-            for m in &snap.my_board {
-                if y + 30.0 > deck_area_bottom {
-                    break;
-                }
-                fill_round_rect(rt, pad, y, inner_w, 28.0, 5.0, rgba(38, 27, 30, 0.95));
-                draw_text(
-                    rt,
-                    &res.font_body,
-                    &format!(
-                        "{}  {}/{}{}",
-                        m.name,
-                        m.attack,
-                        m.remaining_health(),
-                        if m.divine_shield { " · 圣盾" } else { "" }
-                    ),
-                    pad + 10.0,
-                    y,
-                    inner_w - 20.0,
-                    28.0,
-                    rgba(255, 248, 234, 1.0),
-                );
-                y += 30.0;
-            }
+            y += theme::CARD_STEP;
         }
     }
 
     if quest_count > 0 {
-        let mut qy = deck_area_bottom + 4.0;
-        draw_gold_divider(rt, 8.0, qy, width - 8.0);
-        qy += 5.0;
-        draw_text(
-            rt,
-            &res.font_section,
-            "每日 / 每周任务进度",
-            pad,
-            qy,
-            inner_w,
-            20.0,
-            rgba(242, 201, 107, 1.0),
-        );
-        qy += 22.0;
-        for q in snap.quests.iter().take(3) {
-            fill_round_rect(rt, pad, qy, inner_w, 26.0, 5.0, rgba(32, 22, 24, 0.96));
+        let mut qy = deck_area_bottom + 2.0;
+        theme::draw_line(rt, (0.0, qy), (width, qy), 1.0, theme::c4());
+        qy += 3.0;
+        draw_text(rt, &res.font_zone_left, "任务进度", pad + 2.0, qy, inner_w, 18.0, theme::c2());
+        qy += 19.0;
+        for q in snap.quests.iter().take(quest_count) {
+            theme::fill_rect(rt, pad, qy, inner_w, 22.0, theme::c6());
             let ratio = if q.target > 0 {
                 (q.current as f32 / q.target as f32).clamp(0.0, 1.0)
             } else {
                 0.0
             };
             if ratio > 0.01 {
-                fill_grad_round_rect(
+                theme::fill_rect(
                     rt,
                     pad,
                     qy,
                     inner_w * ratio,
-                    26.0,
-                    5.0,
-                    if q.completed {
-                        rgba(16, 185, 129, 0.58)
-                    } else {
-                        rgba(202, 138, 4, 0.48)
-                    },
-                    if q.completed {
-                        rgba(5, 150, 105, 0.4)
-                    } else {
-                        rgba(146, 84, 14, 0.35)
-                    },
-                    true,
+                    22.0,
+                    if q.completed { theme::rgb(theme::WIN_GREEN, 0.28) } else { theme::c5() },
                 );
             }
+            theme::stroke_rect(rt, pad, qy, inner_w, 22.0, 1.0, theme::c4());
+            draw_text(rt, &res.font_small, &q.name, pad + 6.0, qy, inner_w - 56.0, 22.0, theme::c1());
             draw_text(
                 rt,
-                &res.font_small,
-                &q.name,
-                pad + 8.0,
+                &res.font_right_fs,
+                &format!("{}/{}", q.current, q.target),
+                pad + inner_w - 52.0,
                 qy,
-                inner_w - 68.0,
-                26.0,
-                rgba(250, 240, 224, 1.0),
+                46.0,
+                22.0,
+                if q.completed { theme::rgb(theme::WIN_GREEN, 1.0) } else { theme::gold() },
             );
-            draw_text(
-                rt,
-                &res.font_right,
-                &format!(
-                    "{}{}/{}",
-                    if q.completed { "✓ " } else { "" },
-                    q.current,
-                    q.target
-                ),
-                pad + inner_w - 62.0,
-                qy,
-                54.0,
-                26.0,
-                if q.completed {
-                    rgba(52, 211, 153, 1.0)
-                } else {
-                    rgba(253, 224, 118, 1.0)
-                },
-            );
-            qy += 29.0;
+            qy += 24.0;
         }
     }
 
-    draw_gold_divider(rt, 8.0, height - footer_h, width - 8.0);
+    theme::draw_line(rt, (0.0, height - footer_h), (width, height - footer_h), 1.0, theme::c4());
     draw_text(
         rt,
         &res.font_small,
         if snap.is_demo {
-            "演示预览   ·   Ctrl+Shift+D 打开助手"
+            "演示预览 · Ctrl+Shift+D 设置"
         } else if draft {
-            "悬停看牌   ◆   Ctrl+Shift+S 重新识别"
+            "Ctrl+Shift+S 重新识别"
         } else {
-            "Ctrl+Shift+H 显隐   ·   Ctrl+Shift+D 设置"
+            "Ctrl+Shift+H 显隐 · D 设置"
         },
         pad,
-        height - footer_h + 2.0,
+        height - footer_h,
         inner_w,
-        footer_h - 3.0,
-        rgba(180, 158, 140, 0.92),
+        footer_h,
+        theme::c2(),
     );
 
     unsafe { rt.EndDraw(None, None) }
@@ -971,15 +998,15 @@ fn draw_rates(
         let best = pick.is_some_and(|p| p.recommended) || hero.is_some_and(|r| r.recommended);
         let (base, edge, accent) = if best {
             (
-                rgba(13, 76, 64, 1.),
-                rgba(251, 205, 110, 1.),
-                rgba(255, 225, 143, 1.),
+                rgba(0x10, 0x15, 0x30, 1.0),
+                rgba(0xff, 0xb9, 0x48, 1.0),
+                rgba(0xff, 0xb9, 0x48, 1.0),
             )
         } else {
             (
-                rgba(27, 26, 32, 1.),
-                rgba(169, 141, 99, 0.7),
-                rgba(245, 222, 178, 1.),
+                rgba(0x07, 0x08, 0x1f, 1.0),
+                rgba(0x9f, 0xb6, 0xd7, 0.90),
+                rgba(0xff, 0xe3, 0xba, 1.0),
             )
         };
         let radius = height * 0.5;
@@ -1118,81 +1145,62 @@ pub fn render_badges(
 ) -> Result<(), windows::core::Error> {
     unsafe {
         rt.BeginDraw();
-        rt.Clear(Some(&rgba(20, 13, 15, 1.0)));
+        rt.Clear(Some(&theme::c7()));
     }
     let count = snap.opening_count();
+    let disc = snap.discover_count();
     if snap.mode == GameMode::ArenaDraft {
         draw_rates(rt, res, tiles, snap, advice, width, height);
-    } else if snap.opponent_slots() > 0 {
-        for (i, c) in snap.opp_hand.iter().enumerate() {
-            let r = opponent_bounds(width, i, snap.opp_hand.len());
-            let col = decks::clue_color(c);
-            let w = r.right - r.left;
-            fill_round_rect(rt, r.left, r.top, w, 42., 9., rgba(30, 27, 39, 1.));
-            stroke_round_rect(rt, r.left + 0.7, r.top + 0.7, w - 1.4, 40.6, 9., 1.3, col);
-            draw_text(
-                rt,
-                &res.font_center_bold,
-                &c.age(),
-                r.left,
-                r.top + 2.,
-                w,
-                18.,
-                rgba(255, 243, 214, 1.),
-            );
-            let art = if c.known_id.is_empty() || c.is_coin {
-                None
-            } else {
-                get_card_tile_bitmap(rt, tiles, &c.known_id)
-            };
-            if let Some(bmp) = art {
-                let size = unsafe { bmp.GetSize() };
-                let bw = (size.height * (w - 6.) / 17.).min(size.width);
-                let src = D2D_RECT_F {
-                    left: (size.width - bw) / 2.,
-                    right: (size.width + bw) / 2.,
-                    top: 0.,
-                    bottom: size.height,
-                };
-                let dst = D2D_RECT_F {
-                    left: r.left + 3.,
-                    right: r.right - 3.,
-                    top: r.top + 20.,
-                    bottom: r.bottom - 5.,
-                };
-                unsafe {
-                    rt.DrawBitmap(
-                        bmp,
-                        Some(&dst),
-                        1.,
-                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                        Some(&src),
-                    );
-                }
-            } else {
-                draw_text(
-                    rt,
-                    &res.font_center_bold,
-                    c.symbol(),
-                    r.left,
-                    r.top + 20.,
-                    w,
-                    19.,
-                    col,
-                );
+    } else if disc > 0 {
+        for (slot, c) in snap.current_choices.iter().take(disc).enumerate() {
+            let (x, w) = badge_bounds(width, slot, disc);
+            let in_deck: i32 = snap
+                .my_deck_remaining
+                .iter()
+                .filter(|d| d.card_id == c.card_id)
+                .map(|d| d.remaining)
+                .sum();
+            let in_hand = snap.my_hand.iter().filter(|e| e.card_id == c.card_id).count() as i32;
+            let played: i32 = snap
+                .my_played_cards
+                .iter()
+                .filter(|d| d.card_id == c.card_id)
+                .map(|d| d.total)
+                .sum();
+            let mut parts = Vec::new();
+            if in_deck > 0 {
+                parts.push(format!("牌库 ×{in_deck}"));
             }
-            tiles.hits.push(CardHit {
-                id: c.hover_id(),
-                rect: r,
-            });
+            if in_hand > 0 {
+                parts.push(format!("手牌 ×{in_hand}"));
+            }
+            if played > 0 {
+                parts.push(format!("已出 ×{played}"));
+            }
+            if !c.discover_note.is_empty() {
+                parts.push(c.discover_note.clone());
+            }
+            let sub = if parts.is_empty() {
+                "牌库/手牌暂无".to_string()
+            } else {
+                parts.join(" · ")
+            };
+            let radius = height * 0.5;
+            fill_round_rect(rt, x, 0., w, height, radius, theme::c7());
+            stroke_round_rect(rt, x + 1., 1., w - 2., height - 2., radius - 1., 1.3, theme::gold());
+            let title = format!("{}费 · {}", c.cost, decks::shorten(&c.name, 7));
+            draw_text(rt, &res.font_center_bold, &title, x + 6., 1., w - 12., height * 0.52, theme::gold());
+            draw_text(rt, &res.font_tiny_center, &sub, x + 6., height * 0.48, w - 12., height * 0.46, theme::c1());
         }
+    } else if snap.opponent_slots() > 0 {
+        widgets::render_opponent_hand_badges(rt, res, tiles, &snap.opp_hand, width, &snap.table.options);
     } else if count > 0 && advice.mulligan_tips.len() == count {
         for (slot, tip) in advice.mulligan_tips.iter().enumerate() {
             let (x, w) = badge_bounds(width, slot, count);
             let (bg, accent) = match tip.keep {
-                Some(true) => (rgba(13, 66, 56, 1.), rgba(124, 246, 194, 1.)),
-                Some(false) => (rgba(46, 29, 38, 1.), rgba(255, 167, 141, 1.)),
-                None => (rgba(36, 32, 40, 1.), rgba(233, 206, 154, 1.)),
+                Some(true) => (rgba(0x07, 0x18, 0x1e, 1.0), rgba(0x61, 0xff, 0x47, 1.0)),
+                Some(false) => (rgba(0x18, 0x09, 0x1f, 1.0), rgba(0xff, 0x6b, 0x6b, 1.0)),
+                None => (rgba(0x07, 0x08, 0x1f, 1.0), rgba(0x9f, 0xb6, 0xd7, 1.0)),
             };
             let radius = height * 0.5;
             fill_round_rect(rt, x, 0., w, height, radius, bg);
@@ -1265,23 +1273,30 @@ pub fn render_card_preview(
     let full_h = h;
     let h = h.min(396.);
     let w = if view.card.is_some() { 264.0 } else { 0. };
+    let pure_card = view.card.is_some()
+        && view.candidates.is_empty()
+        && view.effects.is_empty()
+        && view.impact.is_none();
     unsafe {
         rt.BeginDraw();
-        rt.Clear(Some(&rgba(25, 16, 20, 1.0)));
+        rt.Clear(Some(&theme::c7()));
+    }
+    if pure_card {
+        // 纯单卡预览：无内框柔和冰蓝外发光圆角，贴近 Firestone 悬浮卡面质感
+        fill_round_rect(rt, 0.0, 0.0, full_w, full_h, 12.0, theme::c7());
+        stroke_round_rect(rt, 1.0, 1.0, full_w - 2.0, full_h - 2.0, 11.0, 1.2, theme::rgb(theme::C1, 0.65));
+        stroke_round_rect(rt, 2.5, 2.5, full_w - 5.0, full_h - 5.0, 9.5, 2.5, theme::rgb(theme::C1, 0.16));
+    } else {
+        // Firestone 冰蓝微光外框（无暖木色）
+        theme::fill_rect(rt, 0.0, 0.0, full_w, full_h, theme::c7());
+        theme::stroke_rect(rt, 0.0, 0.0, full_w, full_h, 1.0, theme::c1());
+        theme::stroke_rect(rt, 1.5, 1.5, full_w - 3.0, full_h - 3.0, 2.0, theme::rgb(theme::C1, 0.22));
     }
     if let Some(card) = &view.card {
-        fill_grad_round_rect(
-            rt,
-            1.,
-            1.,
-            w - 2.,
-            h - 2.,
-            9.,
-            rgba(66, 40, 34, 1.),
-            rgba(22, 15, 19, 1.),
-            false,
-        );
-        stroke_round_rect(rt, 1., 1., w - 2., h - 2., 9., 1.5, rarity_color(&card.rarity));
+        if !pure_card {
+            theme::fill_rect(rt, 4.0, 4.0, w - 8.0, h - 8.0, theme::c6());
+            theme::stroke_rect(rt, 4.0, 4.0, w - 8.0, h - 8.0, 1.0, theme::c3());
+        }
         if let Some(bmp) = get_card_tile_bitmap(rt, images, &card.id) {
             unsafe {
                 let size = bmp.GetSize();
@@ -1312,7 +1327,7 @@ pub fn render_card_preview(
                 40.,
                 rgba(254, 221, 142, 1.),
             );
-            draw_gold_divider(rt, 12., 62., w - 12.);
+            theme::draw_line(rt, (12., 62.), (w - 12., 62.), 1.0, theme::c3());
             draw_text(
                 rt,
                 &res.font_body_wrap,
@@ -1339,9 +1354,9 @@ pub fn render_card_preview(
     }
     let x = w + 14.;
     let body = full_w - x - 14.;
-    let gold = rgba(255, 211, 122, 1.);
-    let cream = rgba(250, 236, 210, 1.);
-    let muted = rgba(211, 186, 160, 1.);
+    let gold = theme::c1();
+    let cream = theme::rgb(theme::CARD_NAME_HEX, 1.0);
+    let muted = theme::c2();
     if let Some(linked) = view.impact.as_ref().filter(|_| view.candidates.is_empty()) {
         impact::draw(rt, res, images, linked, view.impact_start, x, 0., body, full_h);
     } else if body > 80. {
@@ -1358,7 +1373,7 @@ pub fn render_card_preview(
             "效果详解".into()
         };
         draw_text_shadow(rt, &res.font_title, &title, x, 8., body, 26., gold);
-        draw_gold_divider(rt, x, 38., x + body);
+        theme::draw_line(rt, (x, 38.), (x + body, 38.), 1.0, theme::c3());
         if discover {
             use crate::carddb::preview::VISIBLE;
             draw_text(
@@ -1406,27 +1421,8 @@ pub fn render_card_preview(
                         );
                     }
                 } else {
-                    fill_grad_round_rect(
-                        rt,
-                        left + 6.,
-                        top + 10.,
-                        cw - 12.,
-                        ch - 20.,
-                        8.,
-                        rgba(63, 42, 31, 1.),
-                        rgba(36, 22, 24, 1.),
-                        false,
-                    );
-                    stroke_round_rect(
-                        rt,
-                        left + 6.,
-                        top + 10.,
-                        cw - 12.,
-                        ch - 20.,
-                        8.,
-                        1.,
-                        rarity_color(&c.rarity),
-                    );
+                    theme::fill_rect(rt, left + 6., top + 10., cw - 12., ch - 20., theme::c6());
+                    theme::stroke_rect(rt, left + 6., top + 10., cw - 12., ch - 20., 1., theme::c1());
                     draw_text(
                         rt,
                         &res.font_card,
@@ -1437,7 +1433,7 @@ pub fn render_card_preview(
                         29.,
                         gold,
                     );
-                    draw_gold_divider(rt, left + 16., top + 61., left + cw - 16.);
+                    theme::draw_line(rt, (left + 16., top + 61.), (left + cw - 16., top + 61.), 1.0, theme::c3());
                     draw_text(
                         rt,
                         &res.font_body_wrap,
@@ -1484,7 +1480,7 @@ pub fn render_card_preview(
                 draw_text(rt, &res.font_body_wrap, desc, 14., y + 24., 236., 44., cream);
                 y += 68.;
             }
-            draw_gold_divider(rt, x, full_h - 39., x + body);
+            theme::draw_line(rt, (x, full_h - 39.), (x + body, full_h - 39.), 1.0, theme::c3());
             draw_text(
                 rt,
                 &res.font_small,
@@ -1505,15 +1501,14 @@ pub fn render_card_preview(
             let rows = view.candidates.len().div_ceil(3) as f32;
             if rows > 2. {
                 let track = full_h - 94.;
-                fill_round_rect(rt, full_w - 9., 46., 4., track, 2., rgba(94, 67, 46, 1.));
-                fill_round_rect(
+                theme::fill_rect(rt, full_w - 8., 46., 3., track, theme::c4());
+                theme::fill_rect(
                     rt,
-                    full_w - 9.,
+                    full_w - 8.,
                     46. + track * (view.start / 3) as f32 / rows,
-                    4.,
+                    3.,
                     2. * track / rows,
-                    2.,
-                    gold,
+                    theme::c3(),
                 );
             }
             draw_text(
@@ -1600,7 +1595,7 @@ pub fn render_card_preview(
                 if y + 52. > h {
                     break;
                 }
-                draw_gold_divider(rt, x, y, x + body);
+                theme::draw_line(rt, (x, y), (x + body, y), 1.0, theme::c3());
                 draw_text(rt, &res.font_card, heading, x, y + 4., body, 24., gold);
                 let lines = desc.chars().count().div_ceil(17).clamp(1, 4) as f32;
                 draw_text(

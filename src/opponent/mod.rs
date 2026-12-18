@@ -37,6 +37,7 @@ pub struct Clue {
 }
 
 impl OpponentHandCard {
+    #[cfg(test)]
     pub fn age(&self) -> String {
         if self.is_coin {
             "币".into()
@@ -268,6 +269,7 @@ pub fn hand_card(e: &Entity, tr: &GameTracker, db: &CardDb) -> OpponentHandCard 
             .map(|c| c.name)
             .unwrap_or_else(|| known.clone())
     };
+    let drawn_by_effect = !generated && !t.returned && !clue.source_id.is_empty();
     OpponentHandCard {
         entity_id: e.id,
         zone_pos: e.zone_pos,
@@ -278,6 +280,8 @@ pub fn hand_card(e: &Entity, tr: &GameTracker, db: &CardDb) -> OpponentHandCard 
         known_id: known,
         cost: e.cost,
         clue,
+        drawn_by_effect,
+        seq_index: 0,
     }
 }
 
@@ -296,6 +300,8 @@ struct Play {
     id: String,
     generated: bool,
     original: bool,
+    stolen: bool,
+    countered: bool,
 }
 #[derive(Default, Debug, Clone, Serialize)]
 pub struct Report {
@@ -317,6 +323,7 @@ pub fn row(c: Card, n: i32, generated: bool) -> DeckCardView {
         total: n,
         remaining: n,
         draw_prob_pct: 0.,
+        ..Default::default()
     }
 }
 impl History {
@@ -332,7 +339,14 @@ impl History {
                 && e.trace.original_owner == e.controller
                 && !e.trace.changed
                 && !e.trace.forged,
+            stolen: e.is_stolen(),
+            countered: e.countered,
         });
+    }
+    pub fn mark_countered(&mut self, eid: i32) {
+        if let Some(p) = self.plays.iter_mut().rev().find(|p| p.entity == eid) {
+            p.countered = true;
+        }
     }
     pub fn reveal(&mut self, e: &Entity) {
         if let Some(p) = self
@@ -362,7 +376,12 @@ impl History {
             if let Some(v) = s
                 .opp_played_cards
                 .iter_mut()
-                .find(|v| v.card_id == p.id && v.created == p.generated)
+                .find(|v| {
+                    v.card_id == p.id
+                        && v.created == p.generated
+                        && v.stolen == p.stolen
+                        && v.countered == p.countered
+                })
             {
                 v.total += 1;
                 v.remaining += 1;
@@ -372,7 +391,10 @@ impl History {
                     name: p.id.clone(),
                     ..Default::default()
                 });
-                s.opp_played_cards.push(row(c, 1, p.generated));
+                let mut r = row(c, 1, p.generated);
+                r.stolen = p.stolen;
+                r.countered = p.countered;
+                s.opp_played_cards.push(r);
             }
         }
         if let Some(deck) = &self.specified {

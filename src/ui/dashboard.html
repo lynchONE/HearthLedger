@@ -24,6 +24,30 @@
     --text-dim: #c7ad9c;
     --radius: 12px;
   }
+  body.theme-firestone {
+    --bg: #07081f;
+    --bg-elev: #101530;
+    --bg-card: #14193a;
+    --bg-input: #0a0d26;
+    --border: rgba(159, 182, 215, 0.28);
+    --border-strong: rgba(159, 182, 215, 0.72);
+    --gold: #ffb948;
+    --gold-dim: #d0922f;
+    --blue: #55a8ff;
+    --emerald: #61ff47;
+    --crimson: #ff6b6b;
+    --text: #e6eefb;
+    --text-dim: #9fb6d7;
+    background: radial-gradient(circle at 18% 0%, #1f2142 0%, #07081f 58%);
+  }
+  body.theme-firestone .sidebar {
+    background: linear-gradient(180deg, #101530 0%, #07081f 100%);
+  }
+  body.theme-firestone .brand-title {
+    background: linear-gradient(90deg, #9fb6d7, #e6eefb);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
     height: 100%;
@@ -436,6 +460,7 @@
       <button class="nav-btn" onclick="switchTab('arena', this)"><span>♜　竞技场选牌</span></button>
       <button class="nav-btn" onclick="switchTab('deck', this)"><span>♠　卡组与任务</span></button>
       <button class="nav-btn" onclick="switchTab('overlay', this)"><span>▣　悬浮窗设置</span></button>
+      <button class="nav-btn" onclick="switchTab('stats', this)"><span>▤　战绩统计</span></button>
       <button class="nav-btn" onclick="switchTab('llm', this)"><span>✦　视觉识卡</span></button>
     </nav>
 
@@ -445,6 +470,7 @@
       <div class="hotkey-row"><span>切换鼠标穿透</span><b>Ctrl+Shift+T</b></div>
       <div class="hotkey-row"><span>竞技场 OCR</span><b>Ctrl+Shift+S</b></div>
       <div class="hotkey-row"><span>唤出本面板</span><b>Ctrl+Shift+D</b></div>
+      <div class="hotkey-row"><span>暂避好友列表</span><b>Ctrl+Shift+F</b></div>
     </div>
   </aside>
 
@@ -630,6 +656,15 @@
 
         <div class="card">
           <div class="card-title">
+            <span>已从游戏自动捕获的卡组（Decks.log）</span>
+            <span id="knownDecksCount" style="font-size:12px;color:var(--text-dim)">0 副</span>
+          </div>
+          <div class="form-hint" style="margin-bottom:10px">在炉石客户端打开「我的收藏」或排队对战时自动记录，支持一键加载为己方牌库、设为本局对手或复制代码。</div>
+          <div id="knownDecksList" style="display:flex;flex-direction:column;gap:8px"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
             <span>每日 / 每周任务自动计数（对局中自动累加并显示在右侧悬浮窗底部）</span>
             <button class="btn-danger" onclick="doAction({action:'reset_quests'})">重置全部进度</button>
           </div>
@@ -688,7 +723,7 @@
         <div class="card">
           <div class="card-title">实战记牌</div>
           <div class="match-options" id="matchOptions"></div>
-          <div class="form-hint">左边显示整局用时，右边显示当前行动方及本回合已用时间。蓝色为可用水晶，橙色为过载锁定。战场数字按双方仍在场的随从、地标和武器入场先后排列。</div>
+          <div class="form-hint">默认严格对齐 Firestone 记牌器（深蓝/冰蓝扁平风格、227 DIP 宽、按稀有度着色的法力块、独立奥秘助手/圆形计数器/回合计时器，单抽概率与对手推测默认关闭）。所有增强项均可在上方按需勾选开启。</div>
           <div class="form-label" style="margin-top:18px">显示悬浮窗的模式</div>
           <div class="match-modes" id="matchModes"></div>
           <div class="form-hint">只影响实战悬浮窗，竞技场选牌、酒馆战棋和手动预览保持原设置。</div>
@@ -713,19 +748,19 @@
           <div class="form-row">
             <div>
               <div class="form-label">左侧对手栏宽度 (DIP)</div>
-              <div class="form-hint">会自动乘以高分屏缩放倍率，调宽可让长中文卡名与抽率更舒展</div>
+              <div class="form-hint">Firestone 默认 227 DIP；会自动乘以高分屏缩放倍率，调宽可让长中文卡名更舒展</div>
             </div>
             <div class="range-wrap">
-              <input type="range" id="ovWidth" min="260" max="440" step="10" value="320" oninput="onOverlaySlider()" onchange="saveOverlay()" />
-              <span class="range-val" id="ovWidthVal">320</span>
+              <input type="range" id="ovWidth" min="200" max="440" step="1" value="227" oninput="onOverlaySlider()" onchange="saveOverlay()" />
+              <span class="range-val" id="ovWidthVal">227</span>
             </div>
           </div>
 
           <div class="form-row">
             <div class="form-label">右侧己方栏宽度 (DIP)</div>
             <div class="range-wrap">
-              <input type="range" id="ovRightWidth" min="260" max="440" step="10" value="320" oninput="onOverlaySlider()" onchange="saveOverlay()" />
-              <span class="range-val" id="ovRightWidthVal">320</span>
+              <input type="range" id="ovRightWidth" min="200" max="440" step="1" value="227" oninput="onOverlaySlider()" onchange="saveOverlay()" />
+              <span class="range-val" id="ovRightWidthVal">227</span>
             </div>
           </div>
           <div class="form-row">
@@ -734,8 +769,8 @@
               <div class="form-hint">推荐 88% ~ 95%，保证在炉石绚丽背景上文字高对比清晰可读</div>
             </div>
             <div class="range-wrap">
-              <input type="range" id="ovOpacity" min="50" max="100" step="2" value="92" oninput="onOverlaySlider()" onchange="saveOverlay()" />
-              <span class="range-val" id="ovOpacityVal">92%</span>
+              <input type="range" id="ovOpacity" min="50" max="100" step="2" value="100" oninput="onOverlaySlider()" onchange="saveOverlay()" />
+              <span class="range-val" id="ovOpacityVal">100%</span>
             </div>
           </div>
 
@@ -748,6 +783,41 @@
             <label class="switch"><input type="checkbox" id="ovClickThrough" onchange="saveOverlay()" /><span class="slider"></span></label>
           </div>
           <div class="form-row">
+            <div><div class="form-label">直播/录屏隐藏悬浮窗</div><div class="form-hint">调用 Windows SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)，OBS/录屏自动隐藏所有浮窗</div></div>
+            <label class="switch"><input type="checkbox" id="ovHideCapture" onchange="doAction({action:'save_overlay',hide_from_capture:this.checked})" /><span class="slider"></span></label>
+          </div>
+          <div class="form-row">
+            <div><div class="form-label">避让左下角好友列表</div><div class="form-hint">左侧对手栏底部自动预留约 6.5% 安全边距，对局中也可按 Ctrl+Shift+F 一键临时隐藏对手栏（不读游戏内存）</div></div>
+            <label class="switch"><input type="checkbox" id="ovAvoidFriends" onchange="doAction({action:'save_overlay',avoid_friends_list:this.checked})" /><span class="slider"></span></label>
+          </div>
+          <div class="form-row">
+            <div><div class="form-label">游戏内手牌悬停联动高亮</div><div class="form-hint">鼠标移到炉石底部手牌时，按客户区扇形几何自动高亮右侧记牌器关联卡牌（零内存读取）</div></div>
+            <label class="switch"><input type="checkbox" id="ovBoardHandHover" onchange="doAction({action:'save_overlay',board_hand_hover:this.checked})" /><span class="slider"></span></label>
+          </div>
+          <div class="form-row">
+            <div><div class="form-label">浮窗拖动位置记忆</div><div class="form-hint">所有浮窗与最小化圆标的拖动偏移、分区折叠状态会自动保存到 config.json</div></div>
+            <button class="btn-ghost" onclick="doAction({action:'reset_positions'})">重置所有浮窗位置</button>
+          </div>
+          <div class="form-row">
+            <div><div class="form-label">锁定所有浮窗位置</div><div class="form-hint">开启后禁止拖拽任何浮窗标题栏与最小化圆标，防止对局中误拖</div></div>
+            <label class="switch"><input type="checkbox" id="ovLockWidgets" onchange="doAction({action:'save_overlay',lock_widgets:this.checked})" /><span class="slider"></span></label>
+          </div>
+          <div class="form-row">
+            <div><div class="form-label">独立任务进度浮窗</div><div class="form-hint">在游戏内以 Firestone 风格小浮窗实时显示未完成每日/每周任务进度（默认关）</div></div>
+            <label class="switch"><input type="checkbox" id="ovQuestsWidget" onchange="doAction({action:'save_overlay',show_quests_widget:this.checked})" /><span class="slider"></span></label>
+          </div>
+          <div class="form-row">
+            <div><div class="form-label">竞技场本轮战绩浮窗</div><div class="form-hint">在竞技场选牌/实战期间显示当前轮次胜负及最近对局红绿点</div></div>
+            <label class="switch"><input type="checkbox" id="ovArenaSessWidget" onchange="doAction({action:'save_overlay',show_arena_session_widget:this.checked})" /><span class="slider"></span></label>
+          </div>
+          <div class="form-row">
+            <div><div class="form-label">主控面板配色主题</div><div class="form-hint">可在经典「炉石暗金」与与记牌器一致的「Firestone 深蓝」之间一键切换</div></div>
+            <select id="ovDashTheme" onchange="doAction({action:'save_overlay',dashboard_theme:this.value})">
+              <option value="tavern">炉石暗金（默认）</option>
+              <option value="firestone">Firestone 深蓝冰蓝</option>
+            </select>
+          </div>
+          <div class="form-row">
             <div><div class="form-label">游戏内显示</div><div class="form-hint">左右记牌器与竞技场选牌选取率可单独开关</div></div>
             <div style="display:flex;gap:14px;align-items:center">
               <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="ovShowLeft" onchange="saveOverlay()" /> 左窗</label>
@@ -755,6 +825,90 @@
               <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="ovShowDraft" onchange="saveOverlay()" /> 选牌选取率</label>
             </div>
           </div>
+        </div>
+        <div class="card">
+          <div class="card-title">
+            <span>本地卡牌收藏库（缺失卡牌标记）</span>
+            <span id="collectionBadge" style="font-size:12px;color:#d7b997">未导入</span>
+          </div>
+          <div class="form-hint" style="margin-bottom:10px">合规无内存读取方案：支持粘贴 Firestone / HSReplay / HDT 导出的 JSON 收藏文件（或 <code>{"CS2_029":2}</code>），导入后记牌器中未拥有/数量不足的卡牌将标示为缺失样式。</div>
+          <textarea id="collectionJson" rows="3" style="width:100%;font-family:monospace;font-size:12px" placeholder='粘贴收藏 JSON，例如 [{"id":"CS2_029","count":1,"premiumCount":1}]'></textarea>
+          <div style="display:flex;gap:10px;margin-top:8px">
+            <button class="btn-primary" onclick="importCollection()">导入收藏 JSON</button>
+            <button class="btn-ghost" onclick="doAction({action:'clear_collection'})">清空收藏</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-title">
+            <span>独立浮窗微调 &amp; 本地战绩</span>
+            <span id="historyBadge" style="font-size:12px;color:#d7b997">0 场</span>
+          </div>
+          <div class="form-row">
+            <div><div class="form-label">本地对局战绩历史（data/matches.json）</div><div class="form-hint">纯本地记录每局胜负与对阵职业，在右侧记牌器标题栏下方实时显示总胜率与当前对阵胜率</div></div>
+            <button class="btn-ghost" onclick="doAction({action:'clear_history'})">清空本地战绩</button>
+          </div>
+          <details style="margin-top:10px">
+            <summary style="cursor:pointer;color:var(--gold);font-weight:600;padding:4px 0">展开各独立浮窗缩放与不透明度覆盖</summary>
+            <div id="widgetStyleList" style="margin-top:8px"></div>
+            <div style="margin-top:8px">
+              <button class="btn-ghost" onclick="doAction({action:'reset_widget_styles'})">恢复统一缩放与不透明度</button>
+            </div>
+          </details>
+          <details style="margin-top:10px">
+            <summary style="cursor:pointer;color:var(--gold);font-weight:600;padding:4px 0">展开独立圆形计数器显示过滤（取消勾选即隐藏）</summary>
+            <div id="counterFilterList" class="match-options" style="margin-top:8px"></div>
+          </details>
+          <details style="margin-top:10px">
+            <summary style="cursor:pointer;color:var(--gold);font-weight:600;padding:4px 0">配置导入 / 导出 &amp; 恢复默认</summary>
+            <div class="form-hint" style="margin:6px 0">仅导出/导入悬浮窗外观配置，自动脱敏且绝不包含或覆盖你的视觉模型 API Key 与每日任务。</div>
+            <textarea id="cfgJsonBox" rows="3" style="width:100%;font-family:monospace;font-size:12px" placeholder="点击「导出配置」获取 JSON，或粘贴他人分享的配置后点击「导入」"></textarea>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+              <button class="btn-ghost" onclick="exportOverlayConfig()">导出脱敏配置 JSON</button>
+              <button class="btn-blue" onclick="importOverlayConfig()">导入配置 JSON</button>
+              <button class="btn-danger" onclick="resetFirestoneDefaults()">一键恢复纯净 Firestone 默认</button>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <!-- Tab 5: 战绩统计 -->
+      <section id="tab-stats" class="tab-pane">
+        <div class="card">
+          <div class="card-title">
+            <span>本地对局战绩分析（data/matches.json）</span>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <select id="statsModeFilter" onchange="loadHistoryStats()">
+                <option value="all">全部模式</option>
+                <option value="ranked">天梯</option>
+                <option value="arena">竞技场</option>
+                <option value="casual">休闲</option>
+              </select>
+              <select id="statsDeckFilter" onchange="loadHistoryStats()">
+                <option value="all">全部套牌</option>
+              </select>
+              <button class="btn-ghost" onclick="loadHistoryStats()">刷新</button>
+              <button class="btn-blue" onclick="exportHistoryCsv()">导出 CSV</button>
+              <button class="btn-danger" onclick="doAction({action:'clear_history'}).then(loadHistoryStats)">清空</button>
+            </div>
+          </div>
+          <div class="grid-4" style="margin-top:8px">
+            <div class="kpi"><div class="kpi-label">筛选总场次</div><div class="kpi-val" id="stTotal">0</div><div class="kpi-sub" id="stWL">0胜 0负</div></div>
+            <div class="kpi"><div class="kpi-label">胜率</div><div class="kpi-val" id="stWr">--</div><div class="kpi-sub">纯本地统计</div></div>
+            <div class="kpi"><div class="kpi-label">当前连胜 / 连败</div><div class="kpi-val" id="stStreak">--</div><div class="kpi-sub">按最新记录</div></div>
+            <div class="kpi"><div class="kpi-label">平均对局时长</div><div class="kpi-val" id="stAvg">--</div><div class="kpi-sub">分:秒</div></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-title"><span>套牌胜率排行</span></div>
+          <div id="stDecksWrap" style="overflow-x:auto"></div>
+        </div>
+        <div class="card">
+          <div class="card-title"><span>各职业对阵胜率</span></div>
+          <div id="stMatchupsWrap" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px"></div>
+        </div>
+        <div class="card">
+          <div class="card-title"><span>最近 50 场对局记录</span></div>
+          <div id="stRecentWrap" style="overflow-x:auto"></div>
         </div>
       </section>
 
@@ -862,10 +1016,12 @@ function switchTab(id, btn) {
     arena: '竞技场 3 选 1 专属选取率工作台',
     deck: '炉石卡组代码导入与每日任务追踪',
     overlay: '悬浮窗外观与高分屏自适应缩放',
+    stats: '本地战绩统计与套牌胜率分析',
     llm: '竞技场视觉识卡'
   };
   document.querySelector('.content').scrollTop=0;
   document.getElementById('pageTitle').textContent = titles[id] || '';
+  if (id === 'stats') loadHistoryStats();
 }
 
 function renderClassPills() {
@@ -1130,13 +1286,31 @@ function renderState(st) {
   document.getElementById('ovShowLeft').checked = ov.show_left;
   document.getElementById('ovShowRight').checked = ov.show_right;
   document.getElementById('ovShowDraft').checked = ov.show_draft_scores;
+  document.getElementById('ovHideCapture').checked = !!ov.hide_from_capture;
+  document.getElementById('ovAvoidFriends').checked = !!ov.avoid_friends_list;
+  document.getElementById('ovBoardHandHover').checked = !!ov.board_hand_hover;
+  document.getElementById('ovLockWidgets').checked = !!ov.lock_widgets;
+  document.getElementById('ovQuestsWidget').checked = !!ov.show_quests_widget;
+  document.getElementById('ovArenaSessWidget').checked = ov.show_arena_session_widget !== false;
+  const theme = ov.dashboard_theme === 'firestone' ? 'firestone' : 'tavern';
+  document.body.classList.toggle('theme-firestone', theme === 'firestone');
+  const tSel = document.getElementById('ovDashTheme');
+  if (document.activeElement !== tSel) tSel.value = theme;
+  const cc = st.collection_count || 0;
+  document.getElementById('collectionBadge').textContent = cc > 0 ? `已导入 ${cc} 种卡牌` : '未导入（不标灰）';
+  const mh = st.match_history || { total: 0, wins: 0, losses: 0 };
+  const wr = mh.total > 0 ? ` · ${Math.round(mh.wins * 100 / mh.total)}%` : '';
+  document.getElementById('historyBadge').textContent = `${mh.total} 场 (${mh.wins}胜 ${mh.losses}负${wr})`;
+  syncWidgetStyles(ov);
+  syncCounterFilters(ov.match_options || {});
+  renderKnownDecks(snap.known_decks || [], canSpecify);
   if (!cfgHydrated) {
     cfgHydrated = true;
     const ov = st.config.overlay;
     document.getElementById('ovScale').value = Math.round((ov.ui_scale || 1.0) * 100);
-    document.getElementById('ovWidth').value = ov.left_width || 320;
-    document.getElementById('ovRightWidth').value = ov.right_width || 320;
-    document.getElementById('ovOpacity').value = Math.round((ov.opacity || 0.92) * 100);
+    document.getElementById('ovWidth').value = ov.left_width || 227;
+    document.getElementById('ovRightWidth').value = ov.right_width || 227;
+    document.getElementById('ovOpacity').value = Math.round((ov.opacity || 1.0) * 100);
     onOverlaySlider();
     document.getElementById('ovAutoDock').checked = !!ov.auto_dock;
     document.getElementById('ovClickThrough').checked = !!ov.click_through;
@@ -1223,6 +1397,14 @@ function importDeck() {
   doAction({ action: 'import_deck', deck_text: txt });
 }
 
+function importCollection() {
+  const raw = document.getElementById('collectionJson').value.trim();
+  if (!raw) return showToast('请先粘贴收藏 JSON');
+  doAction({ action: 'import_collection', json: raw }).then(j => {
+    if (j && j.ok) document.getElementById('collectionJson').value = '';
+  });
+}
+
 function addQuest() {
   const name = document.getElementById('qName').value.trim();
   const quest_type = document.getElementById('qType').value;
@@ -1243,13 +1425,218 @@ function syncMatchOptions(opts) {
       field.append(box,document.createTextNode(label));container.appendChild(field);
     };
     const save = match_options => doAction({action:'save_overlay',match_options});
-    Object.entries({timer:'回合与整局计时',mana:'双方法力水晶',board:'双方战场、技能与持续效果',mechanics:'符文与专属计数',graveyard:'双方墓地（默认折叠）',hide_grave_generated:'墓地隐藏衍生牌',order:'标记入场顺序',privacy:'隐藏双方玩家名',left_cost:'对手已打出按费用排列',right_cost:'我方已打出按费用排列',hide_generated:'已打出列表隐藏衍生牌',spent:'剩余牌表末尾淡化显示已用尽的牌',keep_trade_order:'交易后保留已知牌序（有洗牌记录时清空）'})
+    Object.entries({color_mana_cost:'按稀有度为法力块着色（默认开）',group_by_zone:'我方按区域分组（关闭则合并为单表）',opp_group_by_zone:'对手按区域分组（关闭则合并为单表）',darken_used_cards:'我方已使用/其他区变暗',opp_darken_used_cards:'对手已使用/其他区变暗',show_control_bar:'显示顶部控制栏（设置/最小化/关闭）',show_title_bar:'显示套牌名与手牌/牌库计数栏',show_deck_winrate:'标题栏下方显示卡组总胜率',show_matchup_winrate:'标题栏下方显示当前对阵胜率',show_top_separately:'牌库顶单独分段',show_bottom_separately:'牌库底单独分段',show_plagues_on_top:'疫病与抽到施放牌置顶',show_global_effects:'显示当前持续效果区',use_enchantment_name:'附加效果显示附魔自身名（默认显示源牌名）',show_discovery_zone:'显示当前发现候选区',show_discover_overlay:'局内发现 3 选 1 卡片下方提示',show_generated_separate_zone:'其他区分开展示原牌与衍生牌',group_same_cards_together:'其他区同名牌合并计数（忽略是否衍生）',sort_hand_by_zone_order:'我方手牌按手牌槽位排序（关闭按费用）',opp_sort_hand_by_zone_order:'对手已知手牌按槽位排序（关闭按费用）',show_unknown_cards:'显示未知牌数/未知手牌提示行',show_opp_turn_draw:'对手手牌显示左上入手回合圆',show_opp_buff_in_hand:'对手手牌有 Buff/线索时显示金框',show_opp_seq_info:'对手手牌显示同源生成序号',highlight_related_cards:'悬停手牌时高亮关联卡牌',secrets_go_to_bottom:'奥秘助手已排除项沉底',show_dk_runes:'显示死亡骑士符文',show_secrets_helper:'独立奥秘助手浮窗',show_counters:'独立圆形计数器',show_attack_counter:'显示我方场攻圆形徽章',show_opp_attack_counter:'显示对手场攻圆形徽章',show_board_order:'战场随从/地标入场顺序角标 (#1/#2)',show_weapon_board_order:'入场顺序角标包含武器（默认关）',show_max_resources:'非标准法力/生命上限角标',show_stats_change:'手牌显示身材增益后缀 (+A/+H)',show_updated_cost:'法力块显示减费绿/涨费红指示',show_transformed_into:'变形牌显示缩进子行',show_missing_cards:'缺失卡牌高亮标示（需导入收藏）',hide_opp_in_mulligan:'换牌阶段自动隐藏对手栏（未指定卡组时）',close_on_game_end:'对局结束后自动关闭悬浮窗',timer:'独立回合计时器浮窗',show_fuse:'计时器显示 75 秒烧绳条',show_draw_prob:'显示单抽概率列（默认关）',mana:'显示内置法力水晶条（默认关）',board:'单独显示战场区（默认关）',show_hero_power:'战场区包含英雄技能（默认关）',graveyard:'单独显示墓地区（默认关）',hide_grave_generated:'墓地隐藏衍生牌',mechanics:'启用机制进度与专属计数',order:'记录在场入场顺序',privacy:'隐藏双方玩家名（主播模式）',left_cost:'对手其他区按费用排列',right_cost:'我方其他区按费用排列',hide_generated:'其他区隐藏衍生牌',spent:'牌库末尾淡化显示已用尽的牌',keep_trade_order:'交易后保留已知牌序（有洗牌时清空）'})
       .forEach(([key,label])=>add(options,key,label,checked=>save({[key]:checked})));
     Object.entries({GT_RANKED:'天梯',GT_CASUAL:'休闲',GT_ARENA:'竞技场',GT_UNDERGROUND_ARENA:'地下竞技场',GT_TAVERNBRAWL:'乱斗',GT_VS_FRIEND:'好友切磋',GT_VS_AI:'练习与冒险'})
       .forEach(([key,label])=>add(modes,key,label,()=>save({disabled_modes:[...modes.querySelectorAll('input:not(:checked)')].map(b=>b.value)})));
   }
   options.querySelectorAll('input').forEach(b=>b.checked=!!opts[b.value]);
   modes.querySelectorAll('input').forEach(b=>b.checked=!(opts.disabled_modes||[]).includes(b.value));
+}
+
+function syncWidgetStyles(ov) {
+  const wrap = document.getElementById('widgetStyleList');
+  if (!wrap) return;
+  const defs = [
+    ['right', '右侧己方记牌器'],
+    ['left', '左侧对手记牌器'],
+    ['secrets', '独立奥秘助手'],
+    ['counters', '圆形计数器'],
+    ['timer', '回合计时器 / 资源上限'],
+    ['opp_hand', '对手手牌标记'],
+    ['board_order', '战场入场顺序角标'],
+  ];
+  const scales = ov.widget_scales || {};
+  const ops = ov.widget_opacities || {};
+  if (!wrap.childElementCount) {
+    wrap.innerHTML = defs.map(([k, lbl]) => `
+      <div class="form-row" style="padding:6px 0;gap:12px">
+        <span style="min-width:140px;font-size:13px">${lbl}</span>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px">缩放
+          <input type="range" id="ws_${k}" min="60" max="150" step="5" value="100" style="width:90px"
+            oninput="document.getElementById('wsv_${k}').textContent=this.value+'%'"
+            onchange="doAction({action:'save_overlay',widget_scales:{'${k}':this.value/100}})"/>
+          <span id="wsv_${k}" style="min-width:34px">100%</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px">透明
+          <input type="range" id="wo_${k}" min="40" max="100" step="5" value="100" style="width:90px"
+            oninput="document.getElementById('wov_${k}').textContent=this.value+'%'"
+            onchange="doAction({action:'save_overlay',widget_opacities:{'${k}':this.value/100}})"/>
+          <span id="wov_${k}" style="min-width:34px">100%</span>
+        </label>
+      </div>`).join('');
+  }
+  for (const [k] of defs) {
+    const sEl = document.getElementById('ws_' + k);
+    const oEl = document.getElementById('wo_' + k);
+    if (sEl && document.activeElement !== sEl) {
+      const sv = Math.round((scales[k] ?? 1.0) * 100);
+      sEl.value = sv;
+      document.getElementById('wsv_' + k).textContent = sv + '%';
+    }
+    if (oEl && document.activeElement !== oEl) {
+      const opv = Math.round((ops[k] ?? ov.opacity ?? 1.0) * 100);
+      oEl.value = opv;
+      document.getElementById('wov_' + k).textContent = opv + '%';
+    }
+  }
+}
+
+function syncCounterFilters(opts) {
+  const wrap = document.getElementById('counterFilterList');
+  if (!wrap) return;
+  const defs = [
+    [0, '场攻'], [1, '法术派系'], [2, '阵亡随从'], [3, '本回合出牌'], [4, '克苏恩'],
+    [5, '破碎之劫'], [6, '发掘阶级'], [8, '过载'], [9, '疲劳'], [10, '尸体'],
+    [11, '疫病'], [12, '其他机制汇总'], [13, '元素连击'], [14, '连击牌'], [15, '他职业牌'],
+    [16, '无界空宇'], [17, '回合自残'], [18, '地标使用'], [19, '消耗尸体'],
+  ];
+  if (!wrap.childElementCount) {
+    for (const [id, lbl] of defs) {
+      const f = document.createElement('label');
+      const b = document.createElement('input');
+      b.type = 'checkbox'; b.value = String(id);
+      b.onchange = () => {
+        const disabled = [...wrap.querySelectorAll('input:not(:checked)')].map(x => Number(x.value));
+        doAction({ action: 'save_overlay', match_options: { disabled_counters: disabled } });
+      };
+      f.append(b, document.createTextNode(lbl));
+      wrap.appendChild(f);
+    }
+  }
+  const dis = new Set(opts.disabled_counters || []);
+  wrap.querySelectorAll('input').forEach(b => b.checked = !dis.has(Number(b.value)));
+}
+
+let lastKnownSig = '';
+function renderKnownDecks(decks, canSpecify) {
+  const cnt = document.getElementById('knownDecksCount');
+  const wrap = document.getElementById('knownDecksList');
+  if (!wrap) return;
+  cnt.textContent = `${decks.length} 副`;
+  const sig = decks.map(d => d.code + '|' + d.name).join(';') + '|' + canSpecify;
+  if (sig === lastKnownSig) return;
+  lastKnownSig = sig;
+  if (!decks.length) {
+    wrap.innerHTML = '<div class="form-hint">暂未捕获到游戏内卡组（打开「我的收藏」或开始一场构筑对局后自动出现）。</div>';
+    return;
+  }
+  wrap.innerHTML = decks.map(d => `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;background:var(--bg-input);border:1px solid var(--border);border-radius:8px">
+      <div style="min-width:0;flex:1">
+        <div style="font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(d.name || '未命名卡组')}</div>
+        <div class="form-hint">${escapeHtml(d.hero_name || d.hero_class || '')} · ${escapeHtml(d.format || '')} · ${d.total_cards || 0} 张</div>
+      </div>
+      <div style="display:flex;gap:6px;flex-shrink:0">
+        <button class="btn-gold" style="padding:5px 10px;font-size:12px" onclick="doAction({action:'import_deck',deck_text:'${escapeJs(d.code)}'})">加载</button>
+        <button class="btn-ghost" style="padding:5px 10px;font-size:12px" ${canSpecify?'':'disabled'} onclick="doAction({action:'set_opponent_deck',deck_text:'${escapeJs(d.code)}'})">设为对手</button>
+        <button class="btn-ghost" style="padding:5px 10px;font-size:12px" onclick="navigator.clipboard?.writeText('${escapeJs(d.code)}').then(()=>showToast('已复制卡组代码'))">复制</button>
+      </div>
+    </div>`).join('');
+}
+
+let lastHistoryData = null;
+function classCn(code) {
+  const hit = CLASSES.find(c => c[0].toUpperCase() === String(code || '').toUpperCase());
+  return hit ? hit[1] : (code || '未知');
+}
+function fmtDur(secs) {
+  const s = Math.max(0, Math.floor(secs || 0));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+async function loadHistoryStats() {
+  const mode = document.getElementById('statsModeFilter')?.value || 'all';
+  const deckSel = document.getElementById('statsDeckFilter');
+  const deck = deckSel?.value || 'all';
+  try {
+    const r = await fetch(`/api/history?mode=${encodeURIComponent(mode)}&deck=${encodeURIComponent(deck)}`);
+    const d = await r.json();
+    lastHistoryData = d;
+    if (deckSel) {
+      const prev = deckSel.value;
+      deckSel.innerHTML = '<option value="all">全部套牌</option>' +
+        (d.decks || []).map(dk => `<option value="${escapeHtml(dk.key)}">${escapeHtml(dk.name)} (${dk.wins}-${dk.losses})</option>`).join('');
+      deckSel.value = [...deckSel.options].some(o => o.value === prev) ? prev : 'all';
+    }
+    const tot = d.total || 0, w = d.wins || 0, l = d.losses || 0;
+    document.getElementById('stTotal').textContent = tot;
+    document.getElementById('stWL').textContent = `${w}胜 ${l}负`;
+    document.getElementById('stWr').textContent = tot > 0 ? Math.round(w * 1000 / tot) / 10 + '%' : '--';
+    document.getElementById('stWr').style.color = tot === 0 ? '' : (w * 2 >= tot ? 'var(--emerald)' : 'var(--crimson)');
+    const sk = d.streak || 0;
+    document.getElementById('stStreak').textContent = sk === 0 ? '--' : (sk > 0 ? `${sk} 连胜` : `${-sk} 连败`);
+    document.getElementById('stStreak').style.color = sk > 0 ? 'var(--emerald)' : sk < 0 ? 'var(--crimson)' : '';
+    document.getElementById('stAvg').textContent = tot > 0 ? fmtDur(d.avg_secs) : '--';
+    const dw = document.getElementById('stDecksWrap');
+    dw.innerHTML = !(d.decks || []).length ? '<div class="form-hint">暂无套牌战绩记录，完成真实对局后自动累计。</div>' :
+      `<table style="width:100%;border-collapse:collapse;font-size:13px">
+        <thead><tr style="color:var(--text-dim);border-bottom:1px solid var(--border)"><th style="text-align:left;padding:6px">套牌</th><th>职业</th><th>战绩</th><th>胜率</th><th>均时</th><th>操作</th></tr></thead>
+        <tbody>${d.decks.map(dk => {
+          const n = dk.wins + dk.losses;
+          const pct = n ? Math.round(dk.wins * 100 / n) : 0;
+          const col = pct >= 50 ? 'var(--emerald)' : 'var(--crimson)';
+          return `<tr style="border-bottom:1px solid rgba(255,255,255,0.06)">
+            <td style="padding:7px 6px;font-weight:600">${escapeHtml(dk.name)}</td>
+            <td style="text-align:center">${escapeHtml(classCn(dk.class))}</td>
+            <td style="text-align:center">${dk.wins}-${dk.losses}</td>
+            <td style="text-align:center;color:${col};font-weight:700">${pct}%</td>
+            <td style="text-align:center">${fmtDur(dk.avg_secs)}</td>
+            <td style="text-align:center">${dk.code ? `<button class="btn-ghost" style="padding:3px 8px;font-size:11.5px" onclick="doAction({action:'import_deck',deck_text:'${escapeJs(dk.code)}'})">加载</button> <button class="btn-ghost" style="padding:3px 8px;font-size:11.5px" onclick="navigator.clipboard?.writeText('${escapeJs(dk.code)}').then(()=>showToast('已复制代码'))">复制</button>` : '<span class="form-hint">—</span>'}</td>
+          </tr>`;
+        }).join('')}</tbody></table>`;
+    const mw = document.getElementById('stMatchupsWrap');
+    mw.innerHTML = !(d.matchups || []).length ? '<div class="form-hint">暂无对阵数据。</div>' :
+      d.matchups.map(m => {
+        const n = m.wins + m.losses;
+        const pct = n ? Math.round(m.wins * 100 / n) : 0;
+        const col = pct >= 50 ? 'var(--emerald)' : 'var(--crimson)';
+        return `<div style="padding:8px 10px;background:var(--bg-input);border:1px solid var(--border);border-radius:8px;display:flex;justify-content:space-between;align-items:center">
+          <span>${escapeHtml(classCn(m.class))}</span>
+          <span style="color:${col};font-weight:700">${pct}% <small style="color:var(--text-dim);font-weight:400">${m.wins}-${m.losses}</small></span>
+        </div>`;
+      }).join('');
+    const rw = document.getElementById('stRecentWrap');
+    rw.innerHTML = !(d.recent || []).length ? '<div class="form-hint">暂无对局记录。</div>' :
+      `<table style="width:100%;border-collapse:collapse;font-size:12.5px">
+        <thead><tr style="color:var(--text-dim);border-bottom:1px solid var(--border)"><th style="text-align:left;padding:6px">时间</th><th>模式</th><th>我方</th><th>对手</th><th>结果</th><th>时长</th><th></th></tr></thead>
+        <tbody>${d.recent.map(r => {
+          const dt = new Date((r.timestamp || 0) * 1000).toLocaleString();
+          const modeLabel = r.mode === 'GT_RANKED' ? '天梯' : r.mode?.includes('ARENA') || r.mode === 'ArenaMatch' ? '竞技场' : r.mode === 'GT_CASUAL' ? '休闲' : (r.mode || '');
+          return `<tr style="border-bottom:1px solid rgba(255,255,255,0.06)">
+            <td style="padding:6px">${escapeHtml(dt)}</td>
+            <td style="text-align:center">${escapeHtml(modeLabel)}</td>
+            <td style="text-align:center">${escapeHtml(r.deck_name || classCn(r.my_class))}</td>
+            <td style="text-align:center">${escapeHtml(classCn(r.opp_class))}</td>
+            <td style="text-align:center;color:${r.won?'var(--emerald)':'var(--crimson)'};font-weight:700">${r.won?'胜':'负'}</td>
+            <td style="text-align:center">${fmtDur(r.duration_secs)}</td>
+            <td style="text-align:right"><button class="btn-ghost" style="padding:2px 7px;font-size:11px" onclick="doAction({action:'delete_history_item',timestamp:${r.timestamp}}).then(loadHistoryStats)">删</button></td>
+          </tr>`;
+        }).join('')}</tbody></table>`;
+  } catch (_) {}
+}
+function exportHistoryCsv() {
+  const rows = lastHistoryData?.recent || [];
+  if (!rows.length) return showToast('当前没有可导出的记录');
+  const lines = ['timestamp,mode,my_class,opp_class,deck_name,won,duration_secs',
+    ...rows.map(r => [r.timestamp, r.mode, r.my_class, r.opp_class, '"' + String(r.deck_name||'').replace(/"/g,'""') + '"', r.won ? 1 : 0, r.duration_secs].join(','))];
+  navigator.clipboard?.writeText(lines.join('\n')).then(() => showToast('已复制 CSV 到剪贴板'));
+}
+async function exportOverlayConfig() {
+  const res = await doAction({ action: 'export_config' });
+  if (res?.ok && res.json) {
+    document.getElementById('cfgJsonBox').value = res.json;
+    navigator.clipboard?.writeText(res.json).catch(() => {});
+  }
+}
+async function importOverlayConfig() {
+  const raw = document.getElementById('cfgJsonBox').value.trim();
+  if (!raw) return showToast('请先粘贴配置 JSON');
+  cfgHydrated = false;
+  await doAction({ action: 'import_config', json: raw });
+}
+async function resetFirestoneDefaults() {
+  cfgHydrated = false;
+  await doAction({ action: 'reset_firestone_defaults' });
 }
 
 function onOverlaySlider() {
@@ -1422,6 +1809,23 @@ function escapeHtml(s) {
 function escapeJs(s) {
   return String(s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
+
+function applyHashRoute() {
+  const h = (location.hash || '').replace(/^#/, '');
+  const map = { overview: 0, arena: 1, deck: 2, overlay: 3, stats: 4, llm: 5 };
+  if (h in map) {
+    const btns = document.querySelectorAll('.nav-btn');
+    switchTab(h, btns[map[h]]);
+    if (h === 'deck') {
+      setTimeout(() => {
+        const ta = document.getElementById('deckTextarea');
+        if (ta) { ta.focus(); ta.select(); }
+      }, 60);
+    }
+  }
+}
+window.addEventListener('hashchange', applyHashRoute);
+applyHashRoute();
 
 renderClassPills();
 pollState();

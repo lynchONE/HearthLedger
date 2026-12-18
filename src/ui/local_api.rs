@@ -2,7 +2,10 @@ use crate::config::QuestItem;
 use crate::logwatch;
 use crate::parser::deckstring;
 use crate::ui::tracker::{compute_adaptive_scale, primary_work_area, system_dpi};
-use crate::ui::tray::{CMD_TOGGLE_CLICK_THROUGH, CMD_TOGGLE_OVERLAYS, WM_APP_LAYOUT};
+use crate::ui::tray::{
+    CMD_RESET_POSITIONS, CMD_TOGGLE_CLICK_THROUGH, CMD_TOGGLE_OVERLAYS, WM_APP_LAYOUT,
+    WM_APP_REFRESH,
+};
 use crate::ui::SharedRuntime;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -121,6 +124,13 @@ fn handle_connection(mut stream: TcpStream, rt: &Arc<SharedRuntime>) -> Result<(
             let data = build_state_json(rt);
             write_json(&mut stream, "200 OK", &data);
         }
+        ("GET", "/api/history") => {
+            let params = parse_query(query);
+            let mode = params.get("mode").map(|s| s.as_str()).unwrap_or("all");
+            let deck = params.get("deck").map(|s| s.as_str()).unwrap_or("all");
+            let data = rt.history.lock().unwrap().stats_json(mode, deck);
+            write_json(&mut stream, "200 OK", &data);
+        }
         ("GET", "/api/cards/search") => {
             let params = parse_query(query);
             let q = params.get("q").map(|s| s.as_str()).unwrap_or("");
@@ -176,6 +186,7 @@ fn build_state_json(rt: &Arc<SharedRuntime>) -> Value {
     let dpi = system_dpi();
     let effective_scale = compute_adaptive_scale(work, cfg.overlay.ui_scale);
 
+    let (hist_total, hist_wins, hist_losses) = rt.history.lock().unwrap().summary();
     json!({
         "config": cfg,
         "has_llm_key": has_key,
@@ -186,6 +197,8 @@ fn build_state_json(rt: &Arc<SharedRuntime>) -> Value {
         "dashboard_log": log,
         "hs_found": hs.is_some(),
         "card_db": db_status,
+        "collection_count": rt.collection.read().unwrap().unique_count(),
+        "match_history": { "total": hist_total, "wins": hist_wins, "losses": hist_losses },
         "pick_stats": rt.pick_stats.read().unwrap().summary(),
         "overlays_visible": panels.iter().any(|v| *v),
         "panels": [panels[0],panels[1],panels[2] && snap.mode == crate::gamestate::GameMode::ArenaDraft, panels[2] && snap.is_mulligan],
@@ -461,6 +474,113 @@ fn dispatch_action(rt: &Arc<SharedRuntime>, body: &Value) -> Value {
             rt.recompute_snapshot_and_advice();
             json!({ "ok": true, "message": "全部任务进度已重置" })
         }
+        "reset_positions" => {
+            post_host_command(rt, CMD_RESET_POSITIONS);
+            json!({ "ok": true, "message": "已重置全部浮窗位置" })
+        }
+        "import_collection" => {
+            let raw = body["json"].as_str().unwrap_or("");
+            match crate::collection::Collection::parse_json(raw, &rt.card_db) {
+                Ok(coll) => {
+                    let dir = rt.config.read().unwrap().data_dir.clone();
+                    if let Err(e) = coll.save(std::path::Path::new(&dir)) {
+                        return json!({ "ok": false, "error": e });
+                    }
+                    let count = coll.unique_count();
+                    *rt.collection.write().unwrap() = coll;
+                    rt.notify_ui(WM_APP_REFRESH);
+                    let msg = format!("已导入本地收藏库（共 {count} 种卡牌），缺失卡牌将在记牌器中高亮标示");
+                    rt.push_feedback("收藏库导入成功", msg.clone());
+                    json!({ "ok": true, "message": msg, "count": count })
+                }
+                Err(e) => json!({ "ok": false, "error": e }),
+            }
+        }
+        "clear_collection" => {
+            let dir = rt.config.read().unwrap().data_dir.clone();
+            let _ = std::fs::remove_file(crate::collection::Collection::file_path(std::path::Path::new(&dir)));
+            *rt.collection.write().unwrap() = Default::default();
+            rt.notify_ui(WM_APP_REFRESH);
+            json!({ "ok": true, "message": "已清空本地收藏库" })
+        }
+        "clear_history" => {
+            let dir = rt.config.read().unwrap().data_dir.clone();
+            let _ = std::fs::remove_file(crate::history::MatchHistory::file_path(std::path::Path::new(&dir)));
+            *rt.history.lock().unwrap() = Default::default();
+            rt.recompute_snapshot_and_advice();
+            json!({ "ok": true, "message": "已清空本地战绩记录" })
+        }
+        "delete_history_item" => {
+            let ts = body["timestamp"].as_i64().unwrap_or(0);
+            let removed = {
+                let mut hist = rt.history.lock().unwrap();
+                let ok = hist.delete_by_timestamp(ts);
+                if ok {
+                    let dir = rt.config.read().unwrap().data_dir.clone();
+                    let _ = hist.save(std::path::Path::new(&dir));
+                }
+                ok
+            };
+            if removed {
+                rt.recompute_snapshot_and_advice();
+                json!({ "ok": true, "message": "已删除该条对局记录" })
+            } else {
+                json!({ "ok": false, "error": "未找到对应的对局记录" })
+            }
+        }
+        "reset_firestone_defaults" => {
+            let res = {
+                let mut cfg = rt.config.write().unwrap();
+                let theme = cfg.overlay.dashboard_theme.clone();
+                let mut fresh = crate::config::AppConfig::default_with_data_dir(&cfg.data_dir).overlay;
+                fresh.dashboard_theme = theme;
+                cfg.overlay = fresh;
+                cfg.save()
+            };
+            post_host_command(rt, CMD_RESET_POSITIONS);
+            rt.recompute_snapshot_and_advice();
+            match res {
+                Ok(()) => json!({ "ok": true, "message": "已恢复纯净 Firestone 默认悬浮窗设置（密钥与任务已保留）" }),
+                Err(e) => json!({ "ok": false, "error": e }),
+            }
+        }
+        "export_config" => {
+            let mut cfg = rt.config.read().unwrap().clone();
+            cfg.llm.api_key.clear(); // 导出前强制脱敏清空密钥
+            match serde_json::to_string_pretty(&cfg.overlay) {
+                Ok(text) => json!({ "ok": true, "json": text, "message": "已生成脱敏悬浮窗配置 JSON" }),
+                Err(e) => json!({ "ok": false, "error": format!("序列化配置失败: {e}") }),
+            }
+        }
+        "import_config" => {
+            let raw = body["json"].as_str().unwrap_or("");
+            match serde_json::from_str::<crate::config::OverlayConfig>(raw.trim()) {
+                Ok(ov) => {
+                    let res = {
+                        let mut cfg = rt.config.write().unwrap();
+                        cfg.overlay = ov;
+                        cfg.save()
+                    };
+                    rt.notify_ui(WM_APP_LAYOUT);
+                    rt.recompute_snapshot_and_advice();
+                    match res {
+                        Ok(()) => json!({ "ok": true, "message": "悬浮窗配置导入成功（不影响密钥与任务）" }),
+                        Err(e) => json!({ "ok": false, "error": e }),
+                    }
+                }
+                Err(e) => json!({ "ok": false, "error": format!("配置 JSON 格式无效: {e}") }),
+            }
+        }
+        "reset_widget_styles" => {
+            {
+                let mut cfg = rt.config.write().unwrap();
+                cfg.overlay.widget_scales.clear();
+                cfg.overlay.widget_opacities.clear();
+                let _ = cfg.save();
+            }
+            rt.notify_ui(WM_APP_LAYOUT);
+            json!({ "ok": true, "message": "已恢复全部浮窗统一缩放与不透明度" })
+        }
         "save_overlay" => {
             let res = {
                 let mut cfg = rt.config.write().unwrap();
@@ -500,6 +620,47 @@ fn dispatch_action(rt: &Arc<SharedRuntime>, body: &Value) -> Value {
                 if let Some(v) = body["show_draft_scores"].as_bool() {
                     cfg.overlay.show_draft_scores = v;
                 }
+                if let Some(v) = body["hide_from_capture"].as_bool() {
+                    cfg.overlay.hide_from_capture = v;
+                }
+                if let Some(v) = body["avoid_friends_list"].as_bool() {
+                    cfg.overlay.avoid_friends_list = v;
+                }
+                if let Some(v) = body["board_hand_hover"].as_bool() {
+                    cfg.overlay.board_hand_hover = v;
+                }
+                if let Some(v) = body["lock_widgets"].as_bool() {
+                    cfg.overlay.lock_widgets = v;
+                }
+                if let Some(v) = body["show_quests_widget"].as_bool() {
+                    cfg.overlay.show_quests_widget = v;
+                }
+                if let Some(v) = body["show_arena_session_widget"].as_bool() {
+                    cfg.overlay.show_arena_session_widget = v;
+                }
+                if let Some(v) = body["dashboard_theme"].as_str() {
+                    if matches!(v, "tavern" | "firestone") {
+                        cfg.overlay.dashboard_theme = v.to_string();
+                    }
+                }
+                if let Some(map) = body["widget_scales"].as_object() {
+                    for (k, v) in map {
+                        if let Some(f) = v.as_f64() {
+                            cfg.overlay.widget_scales.insert(k.clone(), (f as f32).clamp(0.6, 1.5));
+                        } else if v.is_null() {
+                            cfg.overlay.widget_scales.remove(k);
+                        }
+                    }
+                }
+                if let Some(map) = body["widget_opacities"].as_object() {
+                    for (k, v) in map {
+                        if let Some(f) = v.as_f64() {
+                            cfg.overlay.widget_opacities.insert(k.clone(), (f as f32).clamp(0.4, 1.0));
+                        } else if v.is_null() {
+                            cfg.overlay.widget_opacities.remove(k);
+                        }
+                    }
+                }
                 if let Some(v) = body["opacity"].as_f64() {
                     cfg.overlay.opacity = (v as f32).clamp(0.45, 1.0);
                 }
@@ -507,15 +668,15 @@ fn dispatch_action(rt: &Arc<SharedRuntime>, body: &Value) -> Value {
                     cfg.overlay.ui_scale = (v as f32).clamp(0.8, 1.6);
                 }
                 if let Some(v) = body["side_width"].as_i64() {
-                    let w = (v as i32).clamp(250, 460);
+                    let w = (v as i32).clamp(200, 440);
                     cfg.overlay.left_width = w;
                     cfg.overlay.right_width = w;
                 }
                 if let Some(v) = body["left_width"].as_i64() {
-                    cfg.overlay.left_width = v.clamp(260, 440) as i32;
+                    cfg.overlay.left_width = v.clamp(200, 440) as i32;
                 }
                 if let Some(v) = body["right_width"].as_i64() {
-                    cfg.overlay.right_width = v.clamp(260, 440) as i32;
+                    cfg.overlay.right_width = v.clamp(200, 440) as i32;
                 }
                 if let Some(update) = body["match_options"].as_object() {
                     let mut value = json!(cfg.overlay.match_options);
@@ -708,7 +869,7 @@ mod llm_connection_tests {
         }
         let ov = AppConfig::load_or_create(&tmp).unwrap().overlay;
         assert_eq!((ov.left_width,ov.right_width),(280,340));
-        assert!(ov.match_options.privacy && !ov.match_options.timer && ov.match_options.board);
+        assert!(ov.match_options.privacy && !ov.match_options.timer && ov.match_options.color_mana_cost && !ov.match_options.board);
         assert_eq!(ov.match_options.disabled_modes,["GT_RANKED"]);
         assert!(rt.tracker.lock().unwrap().keep_trade_order);
         std::fs::remove_file(AppConfig::config_path(&tmp)).unwrap();
